@@ -1,0 +1,115 @@
+/* 旅遊小幫手 — 純計算工具（不碰畫面，方便測試） */
+(function (root) {
+  const CURRENCIES = {
+    TWD: { sym: 'NT$', name: '台幣' }, JPY: { sym: '¥', name: '日圓' }, KRW: { sym: '₩', name: '韓元' },
+    THB: { sym: '฿', name: '泰銖' }, USD: { sym: 'US$', name: '美元' }, EUR: { sym: '€', name: '歐元' },
+    HKD: { sym: 'HK$', name: '港幣' }, SGD: { sym: 'S$', name: '新幣' }, CNY: { sym: 'RMB¥', name: '人民幣' },
+    VND: { sym: '₫', name: '越南盾' }, GBP: { sym: '£', name: '英鎊' }, AUD: { sym: 'A$', name: '澳幣' },
+    MYR: { sym: 'RM', name: '馬幣' }, PHP: { sym: '₱', name: '披索' }
+  };
+  const TIMEZONES = [
+    ['Asia/Tokyo', '日本'], ['Asia/Seoul', '韓國'], ['Asia/Bangkok', '泰國／越南'], ['Asia/Taipei', '台灣'],
+    ['Asia/Hong_Kong', '香港／澳門'], ['Asia/Shanghai', '中國'], ['Asia/Singapore', '新加坡／馬來西亞'],
+    ['Asia/Manila', '菲律賓'], ['Europe/London', '英國'], ['Europe/Paris', '西歐'],
+    ['America/Los_Angeles', '美西'], ['America/New_York', '美東'], ['Australia/Sydney', '澳洲東岸']
+  ];
+  const EXPENSE_CATS = ['機票', '住宿', '交通', '餐飲', '門票', '購物', '其他'];
+  const PLAN_TYPES = {
+    航班: '✈️', 交通: '🚃', 景點: '📍', 餐廳: '🍜', 住宿: '🛏️', 購物: '🛍️', 其他: '📝'
+  };
+  const WEEK = ['日', '一', '二', '三', '四', '五', '六'];
+
+  function todayIn(tz) {
+    return new Date().toLocaleDateString('en-CA', { timeZone: tz || 'Asia/Taipei' });
+  }
+  function parseDate(s) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s || '');
+    return m ? new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])) : null;
+  }
+  function fmtDate(d) { return d.toISOString().slice(0, 10); }
+  function daysBetween(a, b) {
+    const x = parseDate(a), y = parseDate(b);
+    if (!x || !y) return null;
+    return Math.round((y - x) / 86400000);
+  }
+  function tripDays(start, end) {
+    const s = parseDate(start), e = parseDate(end);
+    if (!s || !e || e < s) return start ? [start] : [];
+    const out = [];
+    for (let d = new Date(s); d <= e && out.length < 60; d.setUTCDate(d.getUTCDate() + 1)) out.push(fmtDate(d));
+    return out;
+  }
+  function md(s) {
+    const d = parseDate(s);
+    if (!d) return s || '';
+    return (d.getUTCMonth() + 1) + '/' + d.getUTCDate() + '（' + WEEK[d.getUTCDay()] + '）';
+  }
+  function money(n, cur) {
+    const c = CURRENCIES[cur] || { sym: (cur || '') + ' ' };
+    const v = Math.round(Number(n) || 0);
+    return (v < 0 ? '-' : '') + c.sym + Math.abs(v).toLocaleString('en-US');
+  }
+  function num(v, d) { const n = Number(v); return isFinite(n) ? n : (d || 0); }
+  function bool(v) { return v === true || v === 'true' || v === 'TRUE'; }
+
+  /** 把後端傳來的文字欄位轉回數字／布林 */
+  function normalize(data) {
+    if (!data) return data;
+    (data.expenses || []).forEach(function (x) {
+      x.amount = num(x.amount); x.rate = num(x.rate, 1); x.twd = num(x.twd);
+      if (!Array.isArray(x.sharers)) x.sharers = [];
+    });
+    (data.payments || []).forEach(function (x) { x.amount = num(x.amount); });
+    (data.plans || []).forEach(function (x) { x.done = bool(x.done); });
+    (data.checklist || []).forEach(function (x) { x.done = bool(x.done); x.sort = num(x.sort); });
+    if (data.trip && !Array.isArray(data.trip.members)) data.trip.members = [];
+    return data;
+  }
+
+  /** 每個人的淨額（台幣）：正數＝會收到，負數＝要付出 */
+  function balances(members, expenses, payments) {
+    const bal = {};
+    (members || []).forEach(function (m) { bal[m] = 0; });
+    (expenses || []).forEach(function (x) {
+      const total = num(x.twd);
+      const who = (x.sharers && x.sharers.length) ? x.sharers : members;
+      if (!x.payer || !who.length || !total) return;
+      bal[x.payer] = (bal[x.payer] || 0) + total;
+      const each = total / who.length;
+      who.forEach(function (m) { bal[m] = (bal[m] || 0) - each; });
+    });
+    (payments || []).forEach(function (p) {
+      const a = num(p.amount);
+      bal[p.from] = (bal[p.from] || 0) + a;
+      bal[p.to] = (bal[p.to] || 0) - a;
+    });
+    Object.keys(bal).forEach(function (k) { bal[k] = Math.round(bal[k]); });
+    return bal;
+  }
+
+  /** 用最少轉帳筆數結清：每次讓欠最多的人付給該收最多的人 */
+  function settle(bal) {
+    const cred = [], debt = [];
+    Object.keys(bal).forEach(function (k) {
+      if (bal[k] > 0) cred.push({ name: k, v: bal[k] });
+      else if (bal[k] < 0) debt.push({ name: k, v: -bal[k] });
+    });
+    const out = [];
+    let guard = 0;
+    while (cred.length && debt.length && guard++ < 200) {
+      cred.sort(function (a, b) { return b.v - a.v; });
+      debt.sort(function (a, b) { return b.v - a.v; });
+      const c = cred[0], d = debt[0];
+      const amt = Math.min(c.v, d.v);
+      if (amt >= 1) out.push({ from: d.name, to: c.name, amount: Math.round(amt) });
+      c.v -= amt; d.v -= amt;
+      if (c.v < 1) cred.shift();
+      if (d.v < 1) debt.shift();
+    }
+    return out;
+  }
+
+  const api = { CURRENCIES, TIMEZONES, EXPENSE_CATS, PLAN_TYPES, WEEK, todayIn, parseDate, daysBetween, tripDays, md, money, num, bool, normalize, balances, settle };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  else root.TH = api;
+})(this);
