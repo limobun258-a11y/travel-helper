@@ -7,13 +7,17 @@
  * 4. 部署 → 新增部署作業 → 網頁應用程式
  *    執行身分：我　｜　誰可以存取：所有人
  *
+ * AI 功能（第 3 階段，可不設）：
+ * 專案設定（齒輪）→ 指令碼屬性 → 新增 GEMINI_API_KEY，值貼上 Google AI Studio 的金鑰
+ * （想固定模型可再加 GEMINI_MODEL，例如 gemini-3.5-flash；不加就自動挑最新的 Flash）
+ *
  * 權限設計：
  * - 主密碼：只有你知道，用來建立旅程、查看所有邀請碼、重設邀請碼、刪除旅程
  * - 邀請碼：每趟旅程一組，拿到的人才能看、才能記帳
  */
 
 const ADMIN_PASSWORD = 'CHANGE_ME';   // ← 改成你的主密碼（至少 6 碼）
-const VERSION = 2;                     // 倉庫版本，網頁用來判斷要不要提醒更新
+const VERSION = 3;                     // 倉庫版本，網頁用來判斷要不要提醒更新
 
 const TABLES = {
   trips:     { name: '旅程', cols: ['id', 'name', 'dest', 'start', 'end', 'tz', 'currency', 'members', 'code', 'note', 'createdAt', 'updatedAt', 'budget', 'catBudgets', 'city', 'lat', 'lon'] },
@@ -68,6 +72,14 @@ function json_(obj) {
 }
 
 function handle_(req) {
+  // AI 要等十幾秒，不佔用寫入鎖，免得別人同步卡住
+  try {
+    if (req.action === 'aiPlan') return aiPlan_(req);
+    if (req.action === 'aiReceipt') return aiReceipt_(req);
+    if (req.action === 'aiStatus') return { ok: true, ai: !!aiKey_() };
+  } catch (err) {
+    return { ok: false, error: err.message || String(err), code: err.code || '' };
+  }
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
@@ -295,4 +307,154 @@ function newCode_() {
     for (let i = 0; i < 8; i++) c += CODE_CHARS.charAt(Math.floor(Math.random() * CODE_CHARS.length));
   } while (used.indexOf(c) >= 0);
   return c;
+}
+
+
+/* ---------- AI（Gemini） ---------- */
+
+const AI_DAILY_LIMIT = 40;       // 每趟旅程每天最多幾次
+const PLAN_TYPES = ['航班', '交通', '景點', '餐廳', '住宿', '購物', '其他'];
+const EXPENSE_CATS = ['機票', '住宿', '交通', '餐飲', '門票', '購物', '其他'];
+
+function aiKey_() {
+  return PropertiesService.getScriptProperties().getProperty('GEMINI_API_KEY') || '';
+}
+
+/** 自動挑最新的 Flash 模型（名稱常換，所以不寫死），結果快取 6 小時 */
+function aiModel_(key) {
+  const props = PropertiesService.getScriptProperties();
+  const fixed = props.getProperty('GEMINI_MODEL');
+  if (fixed) return fixed;
+  const cache = CacheService.getScriptCache();
+  const hit = cache.get('gemini_model');
+  if (hit) return hit;
+  let best = 'gemini-3.5-flash', bestScore = -1;
+  try {
+    const res = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', {
+      headers: { 'x-goog-api-key': key }, muteHttpExceptions: true
+    });
+    const list = (JSON.parse(res.getContentText()).models || []);
+    list.forEach(function (m) {
+      const id = String(m.name || '').replace(/^models\//, '');
+      const methods = m.supportedGenerationMethods || [];
+      if (methods.length && methods.indexOf('generateContent') < 0) return;
+      const mm = /^gemini-(\d+(?:\.\d+)?)-flash$/.exec(id);      // 只要正式版 Flash，不要 lite / preview / image
+      if (!mm) return;
+      const score = parseFloat(mm[1]);
+      if (score > bestScore) { bestScore = score; best = id; }
+    });
+  } catch (e) { /* 用預設 */ }
+  cache.put('gemini_model', best, 21600);
+  return best;
+}
+
+function aiQuota_(tripId) {
+  const props = PropertiesService.getScriptProperties();
+  const today = Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyyMMdd');
+  const k = 'ai_' + tripId + '_' + today;
+  const n = Number(props.getProperty(k) || 0);
+  if (n >= AI_DAILY_LIMIT) fail_('這趟旅程今天的 AI 次數用完了（每天 ' + AI_DAILY_LIMIT + ' 次），明天再試');
+  props.setProperty(k, String(n + 1));
+  // 順手清掉以前的計數
+  Object.keys(props.getProperties()).forEach(function (key) {
+    if (key.indexOf('ai_') === 0 && key.slice(-8) !== today) props.deleteProperty(key);
+  });
+}
+
+/** 呼叫 Gemini，要求只回 JSON，並把回應解析成物件 */
+function aiJson_(parts) {
+  const key = aiKey_();
+  if (!key) fail_('主揪還沒設定 AI 金鑰（GEMINI_API_KEY）', 'NOKEY');
+  const model = aiModel_(key);
+  const res = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent', {
+    method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+    headers: { 'x-goog-api-key': key },
+    payload: JSON.stringify({ contents: [{ role: 'user', parts: parts }], generationConfig: { temperature: 0.4 } })
+  });
+  const code = res.getResponseCode();
+  const body = JSON.parse(res.getContentText() || '{}');
+  if (code === 404) CacheService.getScriptCache().remove('gemini_model');   // 模型下架了，下次重挑
+  if (code !== 200) fail_('AI 暫時無法使用（' + code + '）' + (body.error && body.error.message ? '：' + body.error.message : ''));
+  const text = ((((body.candidates || [])[0] || {}).content || {}).parts || []).map(function (x) { return x.text || ''; }).join('');
+  const s = text.indexOf('{'), e = text.lastIndexOf('}');
+  if (s < 0 || e < s) fail_('AI 回覆看不懂，再試一次');
+  try { return { data: JSON.parse(text.slice(s, e + 1)), model: model }; }
+  catch (err) { fail_('AI 回覆看不懂，再試一次'); }
+}
+
+function aiPlan_(req) {
+  const trip = checkTrip_(req);
+  aiQuota_(trip.id);
+  const days = [];
+  if (trip.start && trip.end) {
+    for (let d = new Date(trip.start + 'T00:00:00Z'); d <= new Date(trip.end + 'T00:00:00Z') && days.length < 30; d.setUTCDate(d.getUTCDate() + 1)) {
+      days.push(d.toISOString().slice(0, 10));
+    }
+  }
+  if (!days.length) fail_('請先在旅程填好出發日和回國日');
+  const want = (req.days && req.days.length) ? days.filter(function (d) { return req.days.indexOf(d) >= 0; }) : days;
+  const existing = read_('plans').filter(function (p) { return p.tripId === trip.id; })
+    .map(function (p) { return p.date + ' ' + (p.time || '') + ' ' + p.title + (p.place ? '（' + p.place + '）' : ''); });
+  const flights = read_('flights').filter(function (f) { return f.tripId === trip.id; })
+    .map(function (f) { return f.dir + ' ' + f.flightNo + ' ' + f.from + ' ' + f.depTime + ' → ' + f.to + ' ' + f.arrTime; });
+  const prompt = [
+    '你是熟悉當地的旅遊規劃師，請用台灣繁體中文，幫一個家庭排每日行程草稿。',
+    '目的地：' + (trip.dest || trip.name),
+    '旅程名稱：' + trip.name,
+    '要排的日期：' + want.join('、') + '（整趟：' + days[0] + ' 到 ' + days[days.length - 1] + '）',
+    '人數：' + (trip.members || []).length + ' 人',
+    '步調：' + (req.pace || '適中'),
+    '想去的地方或想做的事：' + (req.wish || '沒有特別指定，請推薦當地經典'),
+    '特別需求：' + (req.needs || '無'),
+    flights.length ? '已訂航班（第一天和最後一天要配合起降時間，留足機場往返時間）：' + flights.join('；') : '',
+    existing.length ? '已經排好的行程（不要重複，時間不要衝突）：' + existing.join('；') : '',
+    '規則：每天 3～6 項，時間用 24 小時制 HH:MM；地點寫 Google 地圖搜得到的正式名稱（可加當地文字）；',
+    'type 只能是：' + PLAN_TYPES.join('、') + '；note 一句話寫重點（交通方式、要不要預約、大概停留多久）；',
+    '不要編造不存在的店家或景點，不確定的寫「建議出發前確認營業時間」。',
+    '只回傳 JSON，不要其他文字，格式：',
+    '{"days":[{"date":"YYYY-MM-DD","items":[{"time":"09:00","type":"景點","title":"…","place":"…","note":"…"}]}],"tips":"整體建議一兩句"}'
+  ].filter(Boolean).join('\n');
+  const r = aiJson_([{ text: prompt }]);
+  const out = [];
+  (r.data.days || []).forEach(function (d) {
+    if (want.indexOf(d.date) < 0) return;
+    (d.items || []).slice(0, 8).forEach(function (it) {
+      if (!it || !it.title) return;
+      out.push({
+        date: d.date,
+        time: /^\d{1,2}:\d{2}$/.test(it.time || '') ? ('0' + it.time).slice(-5) : '',
+        type: PLAN_TYPES.indexOf(it.type) >= 0 ? it.type : '景點',
+        title: String(it.title).slice(0, 60), place: String(it.place || '').slice(0, 80), note: String(it.note || '').slice(0, 200)
+      });
+    });
+  });
+  if (!out.length) fail_('AI 沒排出東西，換個說法再試一次');
+  return { ok: true, items: out, tips: String(r.data.tips || '').slice(0, 300), model: r.model };
+}
+
+function aiReceipt_(req) {
+  const trip = checkTrip_(req);
+  const img = String(req.image || '');
+  if (!img || img.length > 8000000) fail_('照片太大或沒有照片');
+  aiQuota_(trip.id);
+  const prompt = [
+    '這是一張旅行中的收據或發票照片。請讀出以下資訊，只回傳 JSON，不要其他文字：',
+    '{"amount":數字（實際付款總額，含稅；只要數字）,"currency":"ISO 幣別代碼","store":"店名","title":"買了什麼（台灣繁體中文，10 字內）","category":"分類","date":"YYYY-MM-DD 或空字串","confidence":"high 或 low"}',
+    '幣別判斷：看符號、國家、語言（日文收據的 ¥／円 是 JPY；韓文 ₩ 是 KRW；台灣的「元」是 TWD）。這趟旅程的當地幣別是 ' + (trip.currency || 'JPY') + '。',
+    '分類只能是：' + EXPENSE_CATS.join('、') + '。',
+    '看不清楚的欄位留空字串，金額看不清楚就填 0 並把 confidence 設成 low。'
+  ].join('\n');
+  const r = aiJson_([{ text: prompt }, { inline_data: { mime_type: req.mime || 'image/jpeg', data: img } }]);
+  const d = r.data || {};
+  return {
+    ok: true, model: r.model,
+    receipt: {
+      amount: Number(d.amount) || 0,
+      currency: /^[A-Z]{3}$/.test(d.currency || '') ? d.currency : (trip.currency || 'JPY'),
+      store: String(d.store || '').slice(0, 60), title: String(d.title || '').slice(0, 40),
+      category: EXPENSE_CATS.indexOf(d.category) >= 0 ? d.category : '其他',
+      date: /^\d{4}-\d{2}-\d{2}$/.test(d.date || '') ? d.date : '',
+      low: d.confidence === 'low'
+    }
+  };
 }

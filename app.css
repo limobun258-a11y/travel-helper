@@ -111,3 +111,8 @@ h1.page{font-size:26px;margin:14px 2px 10px;display:inline-block;background:line
 .route .node i{position:absolute;top:-6px;right:-6px;width:22px;height:22px;border-radius:50%;background:var(--sun);border:1.5px solid var(--line);font-style:normal;font-size:12px;font-weight:800;display:flex;align-items:center;justify-content:center}
 .route b{font-size:14px;word-break:break-all}.route small{color:var(--muted);font-size:12px}
 a.btn{text-decoration:none;color:var(--ink)}
+
+/* 第 3 階段 */
+.spin{width:44px;height:44px;margin:18px auto;border:5px solid var(--sun);border-top-color:var(--ink);border-radius:50%;animation:sp 1s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.spin{animation-duration:3s}}

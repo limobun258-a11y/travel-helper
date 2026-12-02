@@ -50,10 +50,12 @@
   async function api(req) {
     const url = apiUrl();
     if (!url) { const e = new Error('還沒連接資料倉庫'); e.code = 'NOAPI'; throw e; }
-    const res = await fetch(url, { method: 'POST', body: JSON.stringify(req) });
+    let res;
+    try { res = await fetch(url, { method: 'POST', body: JSON.stringify(req) }); }
+    catch (err) { const e = new Error('連不上資料倉庫，可能沒網路'); e.offline = true; throw e; }
     const j = await res.json();
     if (!j.ok) { const e = new Error(j.error || '發生錯誤'); e.code = j.code || ''; throw e; }
-    S.needUpdate = !(j.version >= 2);
+    S.needUpdate = !(j.version >= 3);
     return j;
   }
 
@@ -105,7 +107,7 @@
       render();
     } catch (e) {
       if (e.code === 'AUTH') { S.authError = e.message; setStatus('err'); render(); }
-      else setStatus(navigator.onLine === false || e instanceof TypeError ? 'off' : 'err');
+      else setStatus(navigator.onLine === false || e.offline ? 'off' : 'err');
     } finally {
       S.syncing = false;
       if (S.ts && S.ts.outbox.length && S.status === 'ok') setTimeout(flush, 300);
@@ -350,7 +352,7 @@
     const d = S.ts.data, t = d.trip || {};
     let body = '';
     if (S.authError) body += '<div class="banner"><b>沒辦法同步：</b>' + esc(S.authError) + '<br>請跟主揪要新的邀請碼，再按「重新輸入邀請碼」。<div class="btns"><button class="btn small" data-a="recode">重新輸入邀請碼</button></div></div>';
-    if (S.needUpdate) body += '<div class="banner"><b>資料倉庫要更新一下</b><br>新功能（預算、航班、天氣城市）要更新 Apps Script 才存得進去。主揪請照「安裝小幫手」最上面的「更新」步驟做一次。</div>';
+    if (S.needUpdate) body += '<div class="banner"><b>資料倉庫要更新一下</b><br>新功能（預算、航班、天氣城市、AI 排行程、拍收據）要更新 Apps Script 才能用。主揪請照「安裝小幫手」最上面的「更新」步驟做一次。</div>';
     body += ({ review: viewReview, overview: viewOverview, plans: viewPlans, expenses: viewExpenses, split: viewSplit, checklist: viewChecklist })[S.tab](d, t);
     const fab = { plans: '＋', expenses: '＋', checklist: '＋' }[S.tab];
     $app.innerHTML =
@@ -402,6 +404,8 @@
       case 'csv': exportCsv(el.dataset.kind); break;
       case 'shareimg': shareImage(); break;
       case 'wxreload': S.wxFailAt = 0; paintWeather(); break;
+      case 'aiplan': aiPlanForm(); break;
+      case 'receipt': pickReceipt(); break;
     }
   }
   function onTripChange(ev) {
@@ -542,7 +546,8 @@
       '<div class="card"><div class="row between"><b>整趟旅程</b><span><span class="chip">' + days.length + ' 天</span><span class="chip">' + d.plans.length + ' 個活動</span></span></div>' +
       '<div style="margin-top:6px">' + Object.keys(counts).map(function (k) { return '<span class="chip">' + (T.PLAN_TYPES[k] || '') + ' ' + esc(k) + ' ' + counts[k] + '</span>'; }).join('') + '</div>' +
       '<div class="btns">' + (T.routePlaces(d.plans).length >= 2 ? '<a class="btn small" target="_blank" rel="noopener" href="' + routeUrl(T.routePlaces(d.plans)) + '">🗺️ 整趟路線</a>' : '') +
-      '<button class="btn small" data-a="csv" data-kind="plans">⬇️ 匯出 CSV</button></div></div>' +
+      '<button class="btn small" data-a="csv" data-kind="plans">⬇️ 匯出 CSV</button></div>' +
+      '<button class="btn block primary" data-a="aiplan" style="margin-top:12px">✨ AI 排行程</button></div>' +
       all.map(function (date) {
         const n = days.indexOf(date);
         const list = (byDate[date] || []).sort(function (a, b) { return (a.time || '99').localeCompare(b.time || '99'); });
@@ -597,6 +602,7 @@
     d.expenses.forEach(function (x) { (byDate[x.date] = byDate[x.date] || []).push(x); });
     const dates = Object.keys(byDate).sort().reverse();
     return '<h1 class="page">旅費記帳</h1>' +
+      '<button class="btn block primary" data-a="receipt" style="margin:4px 0 8px">📷 拍收據記帳</button>' +
       '<div class="card tape"><div class="muted">總共花了</div><div class="big">' + T.money(total, 'TWD') + '</div>' +
       (total ? '<div class="bar" style="margin-top:10px">' + cats.map(function (c) {
         return '<i style="width:' + (byCat[c] / total * 100) + '%;background:' + (CAT_COLOR[c] || '#ddd') + '"></i>';
@@ -631,7 +637,7 @@
     openForm({
       title: isNew ? '新增支出' : '編輯支出',
       fields: [
-        { key: 'amount', label: '金額', type: 'number', value: isNew ? '' : x.amount, placeholder: '0' },
+        { key: 'amount', label: '金額', type: 'number', value: x.amount || '', placeholder: '0' },
         { key: 'currency', label: '幣別', type: 'select', value: cur0, options: curOpts.map(function (c) { return [c, c + ' ' + T.CURRENCIES[c].name]; }) },
         { key: 'rate', label: '匯率（1 外幣 = ? 台幣）', type: 'number', value: isNew ? '' : x.rate, hint: '' },
         { key: 'title', label: '買了什麼', value: x.title, placeholder: '例如 一蘭拉麵、地鐵一日券' },
@@ -1117,6 +1123,123 @@
       } catch (e) { if (e && e.name === 'AbortError') return; }
       download(nm, blob); toast('圖片已下載');
     }, 'image/png');
+  }
+
+  /* ---------- 第 3 階段：AI 排行程、拍收據 ---------- */
+  function showBusy(msg) {
+    $sheet.innerHTML = '<div class="panel" role="status"><h3>✨ ' + esc(msg) + '</h3><div class="spin" aria-hidden="true"></div><div class="muted" style="text-align:center">請不要關掉畫面</div></div>';
+    $sheet.hidden = false; $sheet.onclick = null; $sheet.oninput = null; $sheet.onchange = null;
+  }
+  function aiPlanForm() {
+    const t = S.ts.data.trip, days = T.tripDays(t.start, t.end);
+    if (!days.length) { toast('先到總覽 → 編輯旅程，填好出發日和回國日'); return; }
+    const planned = {};
+    S.ts.data.plans.forEach(function (p) { planned[p.date] = 1; });
+    const empty = days.filter(function (d) { return !planned[d]; });
+    const opts = [['all', '全部 ' + days.length + ' 天']];
+    if (empty.length && empty.length < days.length) opts.push(['empty', '還沒排的 ' + empty.length + ' 天']);
+    days.forEach(function (d, i) { opts.push([d, '只排 Day ' + (i + 1) + '　' + T.md(d)]); });
+    openForm({
+      title: '✨ AI 排行程', okText: '開始排',
+      fields: [
+        { key: 'scope', label: '要排哪幾天', type: 'select', value: opts[1] && opts[1][0] === 'empty' ? 'empty' : 'all', options: opts },
+        { key: 'wish', label: '想去的地方、想做的事', type: 'textarea', placeholder: '例如 後樂園、倉敷老街、吃水果聖代；想安排一天去宮島' },
+        { key: 'pace', label: '步調', type: 'select', value: '適中', options: ['悠閒（一天 3 個點左右）', '適中', '緊湊（能多排就多排）'] },
+        { key: 'needs', label: '特別需求', placeholder: '例如 帶 5 歲小孩、不想太早起、全程搭大眾運輸', hint: 'AI 排的是草稿，會先給你預覽，勾選想要的才加入。已經排好的行程不會被動到。' }
+      ],
+      onSave: function (v) {
+        const sel = v.scope === 'all' ? [] : v.scope === 'empty' ? empty : [v.scope];
+        runAiPlan({ wish: v.wish, pace: v.pace, needs: v.needs, days: sel });
+      }
+    });
+  }
+  async function runAiPlan(opt) {
+    setTimeout(function () { showBusy('AI 正在排行程，大約 10～30 秒…'); }, 0);
+    try {
+      const j = await api(Object.assign({ action: 'aiPlan', tripId: S.tripId, code: S.ts.code }, opt));
+      aiPlanPreview(j);
+    } catch (e) { closeForm(); toast(e.message); }
+  }
+  function aiPlanPreview(j) {
+    const t = S.ts.data.trip, days = T.tripDays(t.start, t.end);
+    const items = j.items || [];
+    const byDate = {};
+    items.forEach(function (it, i) { it._i = i; (byDate[it.date] = byDate[it.date] || []).push(it); });
+    $sheet.innerHTML = '<div class="panel" role="dialog" aria-modal="true"><h3>✨ AI 排好了，勾選要加入的</h3>' +
+      (j.tips ? '<div class="banner" style="background:var(--mint-soft);border-color:var(--mint)">💡 ' + esc(j.tips) + '</div>' : '') +
+      Object.keys(byDate).sort().map(function (d) {
+        const n = days.indexOf(d);
+        return '<div class="card" style="margin:12px 0"><b>Day ' + (n + 1) + '　' + T.md(d) + '</b><ul class="list">' + byDate[d].sort(function (a, b) { return (a.time || '').localeCompare(b.time || ''); }).map(function (it) {
+          return '<li class="item"><input type="checkbox" class="check" data-pick="' + it._i + '" checked aria-label="加入"><span class="time">' + esc(it.time) + '</span><span class="ico">' + (T.PLAN_TYPES[it.type] || '📍') + '</span>' +
+            '<div class="body"><b>' + esc(it.title) + '</b><span class="muted">' + esc(it.place) + (it.place && it.note ? '・' : '') + esc(it.note) + '</span></div></li>';
+        }).join('') + '</ul></div>';
+      }).join('') +
+      '<div class="muted" style="font-size:13px">營業時間、交通班次請出發前再確認一次。</div>' +
+      '<div class="btns"><button class="btn" data-a="cancel">不要了</button><button class="btn primary" data-a="ok">加入勾選的</button></div></div>';
+    $sheet.hidden = false; $sheet.oninput = null; $sheet.onchange = null;
+    $sheet.onclick = function (ev) {
+      const a = ev.target.closest('[data-a]'); if (!a) return;
+      if (a.dataset.a === 'cancel') { if (confirm('確定不要這份草稿？')) closeForm(); return; }
+      if (a.dataset.a === 'ok') {
+        const picked = Array.prototype.slice.call($sheet.querySelectorAll('[data-pick]:checked')).map(function (el) { return items[+el.dataset.pick]; });
+        if (!picked.length) { toast('沒有勾選任何項目'); return; }
+        closeForm();
+        saveMany('plans', picked.map(function (it) { return { date: it.date, time: it.time, type: it.type, title: it.title, place: it.place, note: it.note, done: false }; }));
+        toast('已加入 ' + picked.length + ' 項行程');
+      }
+    };
+  }
+  function saveMany(table, rows) {
+    rows.forEach(function (r) {
+      const row = Object.assign({}, r, { id: uid(), tripId: S.tripId, updatedAt: nowIso() });
+      const op = { op: 'save', table: table, row: row };
+      applyOp(S.ts.data, op); S.ts.outbox.push(op);
+    });
+    persist(); render(); flush();
+  }
+
+  function pickReceipt() {
+    let inp = document.getElementById('rcpt');
+    if (!inp) {
+      inp = document.createElement('input');
+      inp.type = 'file'; inp.accept = 'image/*'; inp.id = 'rcpt'; inp.hidden = true;
+      document.body.appendChild(inp);
+      inp.onchange = function () { const f = inp.files && inp.files[0]; inp.value = ''; if (f) scanReceipt(f); };
+    }
+    inp.click();
+  }
+  function shrinkImage(file) {
+    return new Promise(function (resolve, reject) {
+      const img = new Image(), url = URL.createObjectURL(file);
+      img.onload = function () {
+        const max = 1400, s = Math.min(1, max / Math.max(img.width, img.height));
+        const c = document.createElement('canvas');
+        c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(url);
+        resolve(c.toDataURL('image/jpeg', 0.82).split(',')[1]);
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('讀不到這張照片，換一張試試')); };
+      img.src = url;
+    });
+  }
+  async function scanReceipt(file) {
+    showBusy('AI 正在讀收據…');
+    try {
+      const b64 = await shrinkImage(file);
+      const j = await api({ action: 'aiReceipt', tripId: S.tripId, code: S.ts.code, image: b64, mime: 'image/jpeg' });
+      closeForm();
+      const r = j.receipt, t = S.ts.data.trip, days = T.tripDays(t.start, t.end);
+      expenseForm({
+        amount: r.amount || '',
+        currency: T.CURRENCIES[r.currency] ? r.currency : (t.currency || 'TWD'),
+        title: r.title || r.store, category: r.category,
+        date: r.date && (!days.length || days.indexOf(r.date) >= 0) ? r.date : undefined,
+        note: r.store ? '店家：' + r.store : ''
+      });
+      if (r.currency && !T.CURRENCIES[r.currency]) toast('收據幣別是 ' + r.currency + '，App 還不支援，請手動換算');
+      else toast(r.low || !r.amount ? '有些地方看不清楚，請確認金額' : '讀好了，確認一下再按儲存');
+    } catch (e) { closeForm(); toast(e.message); }
   }
 
   /* ---------- 進入點 ---------- */
