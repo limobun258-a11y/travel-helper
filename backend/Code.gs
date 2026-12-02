@@ -13,16 +13,18 @@
  */
 
 const ADMIN_PASSWORD = 'CHANGE_ME';   // ← 改成你的主密碼（至少 6 碼）
+const VERSION = 2;                     // 倉庫版本，網頁用來判斷要不要提醒更新
 
 const TABLES = {
-  trips:     { name: '旅程', cols: ['id', 'name', 'dest', 'start', 'end', 'tz', 'currency', 'members', 'code', 'note', 'createdAt', 'updatedAt'] },
+  trips:     { name: '旅程', cols: ['id', 'name', 'dest', 'start', 'end', 'tz', 'currency', 'members', 'code', 'note', 'createdAt', 'updatedAt', 'budget', 'catBudgets', 'city', 'lat', 'lon'] },
   plans:     { name: '行程', cols: ['id', 'tripId', 'date', 'time', 'type', 'title', 'place', 'note', 'done', 'updatedAt'] },
   expenses:  { name: '記帳', cols: ['id', 'tripId', 'date', 'title', 'category', 'amount', 'currency', 'rate', 'rateDate', 'twd', 'payer', 'sharers', 'note', 'updatedAt'] },
   payments:  { name: '還款', cols: ['id', 'tripId', 'date', 'from', 'to', 'amount', 'note', 'updatedAt'] },
-  checklist: { name: '清單', cols: ['id', 'tripId', 'group', 'text', 'done', 'sort', 'updatedAt'] }
+  checklist: { name: '清單', cols: ['id', 'tripId', 'group', 'text', 'done', 'sort', 'updatedAt'] },
+  flights:   { name: '航班', cols: ['id', 'tripId', 'dir', 'flightNo', 'airline', 'from', 'to', 'depTime', 'arrTime', 'terminal', 'seat', 'bookingRef', 'note', 'updatedAt'] }
 };
-const CHILD_TABLES = ['plans', 'expenses', 'payments', 'checklist'];
-const JSON_FIELDS = ['members', 'sharers'];
+const CHILD_TABLES = ['plans', 'expenses', 'payments', 'checklist', 'flights'];
+const JSON_FIELDS = ['members', 'sharers', 'catBudgets'];
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';   // 拿掉容易看錯的 0 O 1 I
 
 const DEFAULT_CHECKLIST = [
@@ -49,14 +51,16 @@ function setup() {
 }
 
 function doGet() {
-  return json_({ ok: true, app: 'travel-helper', ready: ADMIN_PASSWORD !== 'CHANGE_ME' });
+  return json_({ ok: true, app: 'travel-helper', version: VERSION, ready: ADMIN_PASSWORD !== 'CHANGE_ME' });
 }
 
 function doPost(e) {
   let req;
   try { req = JSON.parse(e.postData.contents); }
   catch (err) { return json_({ ok: false, error: '看不懂的請求' }); }
-  return json_(handle_(req));
+  const out = handle_(req);
+  out.version = VERSION;
+  return json_(out);
 }
 
 function json_(obj) {
@@ -217,6 +221,13 @@ function sheet_(table) {
     sh.getRange(1, 1, sh.getMaxRows(), def.cols.length).setNumberFormat('@');   // 全部當文字存
     sh.getRange(1, 1, 1, def.cols.length).setValues([def.cols]).setFontWeight('bold');
     sh.setFrozenRows(1);
+  } else {
+    // 改版加了新欄位時，自動補上標題列（舊資料不會動）
+    const head = sh.getRange(1, 1, 1, def.cols.length).getValues()[0];
+    if (head.join('|') !== def.cols.join('|')) {
+      sh.getRange(1, 1, sh.getMaxRows(), def.cols.length).setNumberFormat('@');
+      sh.getRange(1, 1, 1, def.cols.length).setValues([def.cols]).setFontWeight('bold');
+    }
   }
   return sh;
 }
@@ -230,7 +241,7 @@ function read_(table) {
     const o = {};
     cols.forEach(function (c, i) {
       let v = vals[i];
-      if (JSON_FIELDS.indexOf(c) >= 0) { try { v = v === '' ? [] : JSON.parse(v); } catch (e) { v = []; } }
+      if (JSON_FIELDS.indexOf(c) >= 0) { const d = c === 'catBudgets' ? {} : []; try { v = v === '' ? d : JSON.parse(v); } catch (e) { v = d; } }
       else v = String(v);
       o[c] = v;
     });
@@ -255,7 +266,7 @@ function upsert_(table, row) {
   const cols = TABLES[table].cols;
   const vals = cols.map(function (c) {
     const v = row[c];
-    if (JSON_FIELDS.indexOf(c) >= 0) return JSON.stringify(v || []);
+    if (JSON_FIELDS.indexOf(c) >= 0) return JSON.stringify(v || (c === 'catBudgets' ? {} : []));
     return v === undefined || v === null ? '' : String(v);
   });
   const at = rowIndex_(sh, row.id);

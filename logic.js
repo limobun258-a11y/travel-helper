@@ -62,7 +62,13 @@
     (data.payments || []).forEach(function (x) { x.amount = num(x.amount); });
     (data.plans || []).forEach(function (x) { x.done = bool(x.done); });
     (data.checklist || []).forEach(function (x) { x.done = bool(x.done); x.sort = num(x.sort); });
-    if (data.trip && !Array.isArray(data.trip.members)) data.trip.members = [];
+    (data.flights || []).forEach(function (x) { x.dir = x.dir || '去程'; });
+    if (!data.flights) data.flights = [];
+    if (data.trip) {
+      if (!Array.isArray(data.trip.members)) data.trip.members = [];
+      if (!data.trip.catBudgets || typeof data.trip.catBudgets !== 'object' || Array.isArray(data.trip.catBudgets)) data.trip.catBudgets = {};
+      data.trip.budget = num(data.trip.budget);
+    }
     return data;
   }
 
@@ -109,7 +115,66 @@
     return out;
   }
 
-  const api = { CURRENCIES, TIMEZONES, EXPENSE_CATS, PLAN_TYPES, WEEK, todayIn, parseDate, daysBetween, tripDays, md, money, num, bool, normalize, balances, settle };
+
+  /** Open-Meteo 天氣代碼 → 中文與圖示 */
+  function weatherText(code) {
+    const c = Number(code);
+    if (c === 0) return ['☀️', '晴'];
+    if (c === 1) return ['🌤️', '大致晴朗'];
+    if (c === 2) return ['⛅', '多雲時晴'];
+    if (c === 3) return ['☁️', '陰'];
+    if (c === 45 || c === 48) return ['🌫️', '霧'];
+    if (c >= 51 && c <= 57) return ['🌦️', '毛毛雨'];
+    if (c >= 61 && c <= 67) return ['🌧️', '雨'];
+    if (c >= 71 && c <= 77) return ['🌨️', '雪'];
+    if (c >= 80 && c <= 82) return ['🌦️', '陣雨'];
+    if (c === 85 || c === 86) return ['🌨️', '陣雪'];
+    if (c >= 95) return ['⛈️', '雷雨'];
+    return ['🌡️', ''];
+  }
+
+  /** 匯率對照尺要顯示哪幾個面額：依匯率大小自動挑 */
+  function rulerSteps(rate) {
+    const r = Number(rate) || 1;
+    // 讓最小面額大約等於台幣 100～300
+    const base = [1, 2, 5];
+    let unit = 1;
+    while (unit * r < 100) unit *= 10;
+    while (unit * r > 3000 && unit > 1) unit /= 10;
+    const out = [];
+    [1, 3, 5, 10].forEach(function (m) { out.push(unit * m); });
+    return out;
+  }
+
+  /** 轉成 Excel 打得開的 CSV（含 BOM，中文不會亂碼） */
+  function toCsv(rows) {
+    return '\ufeff' + rows.map(function (r) {
+      return r.map(function (v) {
+        const s = v == null ? '' : String(v);
+        return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+      }).join(',');
+    }).join('\r\n');
+  }
+
+  /** 行程裡出現過的地點（依日期、時間排序、不重複） */
+  function routePlaces(plans) {
+    const seen = {};
+    return (plans || []).slice().sort(function (a, b) {
+      return ((a.date || '') + (a.time || '99')).localeCompare((b.date || '') + (b.time || '99'));
+    }).filter(function (p) {
+      const k = (p.place || '').trim();
+      if (!k || seen[k]) return false;
+      seen[k] = 1; return true;
+    });
+  }
+
+  /** 某時區現在的時間文字 */
+  function clockIn(tz) {
+    try { return new Date().toLocaleTimeString('zh-TW', { timeZone: tz, hour: '2-digit', minute: '2-digit', hour12: false }); }
+    catch (e) { return ''; }
+  }
+
+  const api = { weatherText, rulerSteps, toCsv, routePlaces, clockIn, CURRENCIES, TIMEZONES, EXPENSE_CATS, PLAN_TYPES, WEEK, todayIn, parseDate, daysBetween, tripDays, md, money, num, bool, normalize, balances, settle };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.TH = api;
 })(this);
