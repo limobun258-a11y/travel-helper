@@ -1,5 +1,5 @@
 /* 旅遊小幫手 — 離線快取：打開過一次，沒網路也能開 */
-const CACHE = 'th-v1';
+const CACHE = 'th-v2';
 const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'logic.js', 'config.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', function (e) {
