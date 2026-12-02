@@ -421,6 +421,7 @@
       case 'leg': legForm(id); break;
       case 'daystart': dayStartForm(el.dataset.date); break;
       case 'aitravel': aiTravel(el.dataset.date); break;
+      case 'maptoggle': store.set('th_mapopen', !store.get('th_mapopen', false)); paintMap(); break;
       case 'receipt': pickReceipt(); break;
     }
   }
@@ -569,9 +570,11 @@
     comp.forEach(function (c, i) {
       const p = c.p;
       const row = Object.assign({}, p, { date: date, sort: i, time: c.time, stay: c.stay, travel: i === 0 ? 0 : c.travel });
-      const changed = p._new || !p.id || p.date !== date || String(p.sort) !== String(i) || p.time !== c.time ||
-        String(p.stay) !== String(c.stay) || String(p.travel) !== String(row.travel) || p !== ordered[i];
       delete row._new; delete row._keepTravel;
+      // 跟目前存的那筆比，有任何欄位不同就寫回
+      const stored = p.id && S.ts.data.plans.find(function (x) { return x.id === p.id; });
+      const sig = function (o) { const k = Object.assign({}, o); delete k.updatedAt; delete k.tripId; return JSON.stringify(Object.keys(k).sort().map(function (n) { return [n, String(k[n])]; })); };
+      const changed = !stored || sig(stored) !== sig(row);
       if (changed) {
         row.id = row.id || uid(); row.tripId = S.tripId; row.updatedAt = nowIso();
         const op = { op: 'save', table: 'plans', row: row };
@@ -594,7 +597,7 @@
     })).map(function (x) {
       return '<button role="tab" data-day="' + x[0] + '"' + (S.day === x[0] ? ' class="on" aria-selected="true"' : '') + '><small>' + esc(x[2]) + '</small>' + esc(x[1]) + '</button>';
     }).join('') + '</div>';
-    return tabs + '<div id="map" class="mapbox"></div>' + (S.day === 'all' ? viewPlansAll(d, t, all, days) : viewDay(d, t, S.day, days));
+    return tabs + '<div id="map" class="mapwrap"></div>' + (S.day === 'all' ? viewPlansAll(d, t, all, days) : viewDay(d, t, S.day, days));
   }
 
   function viewPlansAll(d, t, all, days) {
@@ -643,9 +646,9 @@
       const mapq = p.address || p.place || p.title;
       return '<li class="stop' + (p.done ? ' done' : '') + '" data-id="' + esc(p.id) + '">' + leg +
         '<div class="stoprow"><span class="tm"><b>' + c.time + '</b>' + (T.bool(p.fixed) ? '<small>📌 固定</small>' : '') + '</span><span class="num">' + (i + 1) + '</span>' +
-        '<div class="scard"><div class="row" style="align-items:flex-start"><div class="grow" data-a="plan" data-id="' + esc(p.id) + '" style="cursor:pointer"><b class="stitle">' + (T.PLAN_TYPES[p.type] || '📍') + ' ' + esc(p.title) + '</b>' +
-        (c.stay ? '<div class="stay">停留 ' + T.durText(c.stay) + '</div>' : '') + '</div>' +
-        '<span class="grip" data-grip title="按住拖拉排序" aria-label="按住拖拉排序">⠿</span></div>' +
+        '<div class="scard"><div class="row" style="align-items:flex-start;gap:4px"><span class="grip" data-grip title="按住拖拉排序" aria-label="按住拖拉排序">⠿</span>' +
+        '<div class="grow" data-a="plan" data-id="' + esc(p.id) + '" style="cursor:pointer"><b class="stitle">' + (T.PLAN_TYPES[p.type] || '📍') + ' ' + esc(p.title) + '</b>' +
+        (c.stay ? '<div class="stay">停留 ' + T.durText(c.stay) + '</div>' : '') + '</div><span class="edit" data-a="plan" data-id="' + esc(p.id) + '" aria-label="編輯">✏️</span></div>' +
         (mapq ? '<a class="addr" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(mapq) + '">📍 ' + esc(p.address || '在地圖上找「' + mapq + '」') + '</a>' : '') +
         (p.phone ? '<a class="addr" href="tel:' + esc(String(p.phone).replace(/[^\d+]/g, '')) + '">📞 ' + esc(p.phone) + '</a>' : '') +
         (p.note ? '<div class="muted snote">' + esc(p.note) + '</div>' : '') +
@@ -798,7 +801,7 @@
       const tops = lis.map(function (x) { const r = x.getBoundingClientRect(); return { top: r.top + window.scrollY, h: r.height }; });
       const gap = lis.length > 1 ? Math.max(0, tops[1].top - tops[0].top - tops[0].h) : 0;
       let target = idx, lastY = ev.clientY, raf = 0;
-      li.classList.add('dragging');
+      li.classList.add('dragging'); document.body.classList.add('is-dragging');
       try { grip.setPointerCapture(ev.pointerId); } catch (e) { }
       const shift = function () {
         const dy = (lastY + window.scrollY) - y0;
@@ -825,7 +828,7 @@
         cancelAnimationFrame(raf);
         grip.removeEventListener('pointermove', move); grip.removeEventListener('pointerup', end); grip.removeEventListener('pointercancel', end);
         lis.forEach(function (x) { x.style.transform = ''; });
-        li.classList.remove('dragging');
+        li.classList.remove('dragging'); document.body.classList.remove('is-dragging');
         S.dragEnd = Date.now();
         if (target !== idx) {
           const date = list.dataset.date, before = dayItems(date), arr = before.slice();
@@ -867,10 +870,14 @@
     });
     const total = groups.reduce(function (s, g) { return s + g.pts.length; }, 0);
     if (S.map) { try { S.map.remove(); } catch (e) { } S.map = null; }
-    if (!total) { box.className = 'mapbox empty'; box.innerHTML = '🗺️ 地點按「🔍 AI 查地址、電話」查過之後，就會出現在地圖上。'; return; }
-    box.className = 'mapbox'; box.innerHTML = '<div class="muted" style="padding:12px">地圖載入中…</div>';
+    if (!total) { box.className = 'mapwrap'; box.innerHTML = ''; return; }   // 沒有座標就不顯示
+    const open = store.get('th_mapopen', false);
+    box.className = 'mapwrap';
+    box.innerHTML = '<button class="maptoggle" data-a="maptoggle" aria-expanded="' + open + '">🗺️ 地圖（' + total + ' 個點）<span>' + (open ? '收起 ▴' : '展開 ▾') + '</span></button>' +
+      (open ? '<div id="mapcanvas" class="mapbox"><div class="muted" style="padding:12px">地圖載入中…</div></div>' : '');
+    if (!open) return;
     loadLeaflet().then(function () {
-      const b = document.getElementById('map'); if (!b || b !== box) return;
+      const b = document.getElementById('mapcanvas'); if (!b || !box.contains(b)) return;
       b.innerHTML = '';
       const map = window.L.map(b, { scrollWheelZoom: false }); S.map = map;
       window.L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
@@ -885,7 +892,7 @@
         });
       });
       if (all.length === 1) map.setView(all[0], 15); else map.fitBounds(all, { padding: [28, 28], maxZoom: 16 });
-    }).catch(function () { const b = document.getElementById('map'); if (b) { b.className = 'mapbox empty'; b.textContent = '地圖載入失敗（可能沒網路）'; } });
+    }).catch(function () { const b = document.getElementById('mapcanvas'); if (b) { b.className = 'mapbox empty'; b.textContent = '地圖載入失敗（可能沒網路）'; } });
   }
 
   /* 旅費記帳 */
