@@ -116,3 +116,45 @@ a.btn{text-decoration:none;color:var(--ink)}
 .spin{width:44px;height:44px;margin:18px auto;border:5px solid var(--sun);border-top-color:var(--ink);border-radius:50%;animation:sp 1s linear infinite}
 @keyframes sp{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){.spin{animation-duration:3s}}
+
+/* 行程時間軸 */
+.daytabs{position:sticky;top:calc(54px + env(safe-area-inset-top));z-index:4;display:flex;gap:0;overflow-x:auto;margin:6px -14px 10px;padding:0 10px;background:var(--paper);border-bottom:2px solid var(--line);scroll-snap-type:x proximity}
+.daytabs button{flex:none;scroll-snap-align:start;min-width:84px;background:none;border:none;border-bottom:4px solid transparent;padding:8px 12px 6px;font-weight:700;font-size:16px;display:flex;flex-direction:column;align-items:center;line-height:1.2;color:var(--muted)}
+.daytabs button small{font-size:12px;font-weight:400}
+.daytabs button.on{color:var(--ink);border-bottom-color:var(--accent)}
+.mapbox{height:240px;border:2px solid var(--line);border-radius:var(--radius);overflow:hidden;margin:10px 0;background:#dfe8ec;box-shadow:3px 4px 0 var(--line)}
+.mapbox.empty{height:auto;padding:14px;font-size:14px;color:var(--muted);background:var(--card)}
+.pin span{display:flex;width:28px;height:28px;border-radius:50%;border:2px solid #fff;color:#fff;font-weight:800;font-size:13px;align-items:center;justify-content:center;box-shadow:0 1px 4px rgba(0,0,0,.4)}
+.leaflet-container{font:inherit}
+.dayhead .dayname{font-size:22px;font-weight:800;color:var(--accent)}
+.daycard{cursor:pointer}
+.mini{display:flex;flex-direction:column;gap:2px;margin-top:6px;font-size:14px}
+.mini b{font-variant-numeric:tabular-nums;display:inline-block;width:46px}
+.tl{list-style:none;margin:8px 0 0;padding:0;position:relative}
+.tl::before{content:"";position:absolute;left:66px;top:14px;bottom:14px;width:2px;background:var(--accent);opacity:.6}
+.stop{position:relative;transition:transform .15s}
+.stop.dragging{transition:none;z-index:5;opacity:.95}
+.stop.dragging .scard{box-shadow:6px 10px 0 var(--line);transform:scale(1.02)}
+.leg{display:flex;align-items:center;gap:10px;padding:8px 0;cursor:pointer}
+.leg .tm{width:52px;text-align:right;font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.ldot{width:10px;height:10px;border-radius:50%;background:var(--accent);margin:0 3px;flex:none;position:relative;z-index:1}
+.legtxt{flex:1;color:var(--muted);font-size:15px}.legtxt small{font-size:12px}
+.leg .edit{font-size:13px;opacity:.6}
+.warn{color:var(--danger);font-weight:700;font-size:13px}
+.stoprow{display:flex;align-items:flex-start;gap:8px}
+.stoprow .tm{width:52px;text-align:right;flex:none;padding-top:12px;line-height:1.2;font-variant-numeric:tabular-nums}
+.stoprow .tm small{display:block;font-size:10px;color:var(--accent)}
+.stoprow .num{width:22px;height:22px;border-radius:50%;background:var(--accent);color:#fff;font-size:12px;font-weight:800;display:flex;align-items:center;justify-content:center;flex:none;margin-top:12px;position:relative;z-index:1}
+.scard{flex:1;min-width:0;background:var(--card);border:2px solid var(--line);border-radius:14px;box-shadow:2px 3px 0 var(--line);padding:10px 12px;margin:4px 0}
+.stop.done .stitle{text-decoration:line-through;color:var(--muted)}
+.stitle{font-size:17px}
+.stay{color:var(--accent);font-weight:700;font-size:14px}
+.addr{display:block;font-size:14px;color:var(--ink);margin-top:4px;text-decoration:none;word-break:break-word}
+.addr:active{opacity:.6}
+.snote{margin-top:4px;white-space:pre-wrap}
+.grip{flex:none;font-size:22px;line-height:1;padding:4px 2px 8px 10px;color:var(--muted);cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}
+.donebox{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--muted);margin-top:6px}
+.donebox input{width:18px;height:18px;accent-color:var(--ink)}
+.tl-end{text-align:center;color:var(--muted);font-size:14px;margin:10px 0 0}
+.cbline{display:flex !important;align-items:center;gap:8px;font-weight:700}
+.cbline input{width:22px;height:22px;accent-color:var(--ink)}

@@ -55,7 +55,7 @@
     catch (err) { const e = new Error('連不上資料倉庫，可能沒網路'); e.offline = true; throw e; }
     const j = await res.json();
     if (!j.ok) { const e = new Error(j.error || '發生錯誤'); e.code = j.code || ''; throw e; }
-    S.needUpdate = !(j.version >= 3);
+    S.needUpdate = !(j.version >= 4);
     return j;
   }
 
@@ -140,7 +140,7 @@
     S.tripId = id; store.set(K.current, id);
     S.ts = ts || { code: rec.code, data: { trip: { id: id, name: rec.name, members: [], catBudgets: {} }, plans: [], expenses: [], payments: [], checklist: [], flights: [] }, outbox: [] };
     S.ts.code = rec.code;
-    S.authError = ''; S.tab = 'overview';
+    S.authError = ''; S.tab = 'overview'; S.day = null;
     render(); flush();
   }
   function goHome() { S.tripId = null; S.ts = null; store.del(K.current); render(); }
@@ -189,6 +189,11 @@
       const id = 'f_' + fd.key;
       let input;
       const v = fd.value == null ? '' : fd.value;
+      if (fd.type === 'hidden') return '<input type="hidden" id="' + id + '" value="' + esc(v) + '">';
+      if (fd.type === 'button') return '<div class="field" data-k="' + fd.key + '"><button type="button" class="btn small" data-act="' + fd.key + '">' + esc(fd.label) + '</button>' +
+        (fd.hint != null ? '<div class="hint" id="h_' + fd.key + '">' + fd.hint + '</div>' : '') + '</div>';
+      if (fd.type === 'checkbox') return '<div class="field" data-k="' + fd.key + '"><label class="cbline"><input type="checkbox" id="' + id + '"' + (v === true || v === 'true' ? ' checked' : '') + '> ' + esc(fd.label) + '</label>' +
+        (fd.hint != null ? '<div class="hint" id="h_' + fd.key + '">' + fd.hint + '</div>' : '') + '</div>';
       if (fd.type === 'select') {
         input = '<select id="' + id + '">' + fd.options.map(function (o) {
           const val = Array.isArray(o) ? o[0] : o, lab = Array.isArray(o) ? o[1] : o;
@@ -216,13 +221,17 @@
       const out = {};
       opt.fields.forEach(function (fd) {
         const el = document.getElementById('f_' + fd.key);
+        if (fd.type === 'button') return;
         if (fd.type === 'checks') out[fd.key] = Array.prototype.slice.call(el.querySelectorAll('input:checked')).map(function (i) { return i.value; });
+        else if (fd.type === 'checkbox') out[fd.key] = el.checked;
         else out[fd.key] = el.value.trim();
       });
       return out;
     };
     $sheet.onclick = function (ev) {
       if (ev.target === $sheet) return closeForm();
+      const act = ev.target.closest('[data-act]');
+      if (act && opt.onAction) { opt.onAction(act.dataset.act, read(), function (k, val) { const el = document.getElementById('f_' + k); if (el) el.value = val == null ? '' : val; if ($sheet.oninput) $sheet.oninput(); }, act); return; }
       const a = ev.target.closest('[data-a]'); if (!a) return;
       if (a.dataset.a === 'cancel') closeForm();
       if (a.dataset.a === 'del') { if (confirm('確定要刪除嗎？')) { closeForm(); opt.onDelete(); } }
@@ -352,7 +361,7 @@
     const d = S.ts.data, t = d.trip || {};
     let body = '';
     if (S.authError) body += '<div class="banner"><b>沒辦法同步：</b>' + esc(S.authError) + '<br>請跟主揪要新的邀請碼，再按「重新輸入邀請碼」。<div class="btns"><button class="btn small" data-a="recode">重新輸入邀請碼</button></div></div>';
-    if (S.needUpdate) body += '<div class="banner"><b>資料倉庫要更新一下</b><br>新功能（預算、航班、天氣城市、AI 排行程、拍收據）要更新 Apps Script 才能用。主揪請照「安裝小幫手」最上面的「更新」步驟做一次。</div>';
+    if (S.needUpdate) body += '<div class="banner"><b>資料倉庫要更新一下</b><br>新功能（行程的地址電話、停留與交通時間、拖拉排序、AI 查地址）要更新 Apps Script 才存得進去。主揪請照「安裝小幫手」最上面的「更新」步驟做一次。</div>';
     body += ({ review: viewReview, overview: viewOverview, plans: viewPlans, expenses: viewExpenses, split: viewSplit, checklist: viewChecklist })[S.tab](d, t);
     const fab = { plans: '＋', expenses: '＋', checklist: '＋' }[S.tab];
     $app.innerHTML =
@@ -366,12 +375,16 @@
     if (S.tab === 'overview') paintWeather();
     if (S.tab === 'expenses') paintRuler();
     if (S.tab === 'review') paintShare();
+    if (S.tab === 'plans') { paintMap(); bindDrag(); }
     $app.onclick = onTripClick;
     $app.onchange = onTripChange;
   }
 
   function onTripClick(ev) {
     if (ev.target.closest('a[href]')) return;      // 外部連結（地圖、航班動態）直接開
+    if (ev.target.closest('[data-grip]') || (S.dragEnd && Date.now() - S.dragEnd < 400)) return;
+    const dayBtn = ev.target.closest('[data-day]');
+    if (dayBtn) { S.day = dayBtn.dataset.day; render(); window.scrollTo(0, 0); return; }
     const tab = ev.target.closest('[data-tab]');
     if (tab) { S.tab = tab.dataset.tab; render(); window.scrollTo(0, 0); return; }
     const el = ev.target.closest('[data-a]'); if (!el) return;
@@ -381,7 +394,7 @@
       case 'home': goHome(); break;
       case 'sync': flush(); break;
       case 'recode': openForm({ title: '輸入新的邀請碼', okText: '確定', fields: [{ key: 'code', label: '邀請碼', autocap: false }], onSave: function (v) { recode(v.code); } }); break;
-      case 'fab': ({ plans: function () { planForm({}); }, expenses: function () { expenseForm({}); }, checklist: function () { checkForm({}); } })[S.tab](); break;
+      case 'fab': ({ plans: function () { const tt = S.ts.data.trip, dd = T.tripDays(tt.start, tt.end); planForm({ date: S.day && S.day !== 'all' ? S.day : dd[0] }); }, expenses: function () { expenseForm({}); }, checklist: function () { checkForm({}); } })[S.tab](); break;
       case 'edittrip': editTrip(); break;
       case 'copy': copyText(shareLink(S.ts.code), '邀請連結已複製'); break;
       case 'share': shareInvite(); break;
@@ -405,6 +418,9 @@
       case 'shareimg': shareImage(); break;
       case 'wxreload': S.wxFailAt = 0; paintWeather(); break;
       case 'aiplan': aiPlanForm(); break;
+      case 'leg': legForm(id); break;
+      case 'daystart': dayStartForm(el.dataset.date); break;
+      case 'aitravel': aiTravel(el.dataset.date); break;
       case 'receipt': pickReceipt(); break;
     }
   }
@@ -528,65 +544,348 @@
     });
   }
 
-  /* 每日行程 */
+  /* 每日行程（時間軸：出發時間＋停留＋交通，自動往下推算） */
+  const DAY_COLORS = ['#e8735a', '#3b7dd8', '#2f9e6e', '#c58a1d', '#8a5cc7', '#d4507a', '#2a8f9c'];
+  function modeDefault() { return (S.ts.data.trip.tz === 'Asia/Taipei') ? '開車' : '大眾運輸'; }
+  function dayItems(date) { return T.sortDay(S.ts.data.plans.filter(function (p) { return p.date === date; })); }
+  function dayStart(date, items) {
+    const ds = S.ts.data.trip.dayStarts || {};
+    return ds[date] || (items && items[0] && items[0].time) || '09:00';
+  }
+  function blankV(v) { return v === '' || v == null; }
+
+  /** 依新順序重算整天時刻；有變的才寫回。extraOps 會先套用（例如刪除、改出發時間） */
+  function commitDay(date, ordered, extraOps) {
+    (extraOps || []).forEach(function (op) { applyOp(S.ts.data, op); S.ts.outbox.push(op); });
+    // 原本是第一站（交通 0）被移到後面，補上預設交通時間
+    const list = ordered.map(function (p, i) {
+      if (i > 0 && (blankV(p.travel) || Number(p.travel) === 0) && !p._keepTravel) {
+        const est = T.estimateTravel(ordered[i - 1], p, p.mode || modeDefault());
+        return Object.assign({}, p, { travel: est || T.TRAVEL_DEFAULT, mode: p.mode || modeDefault() });
+      }
+      return p;
+    });
+    const comp = T.computeDay(list, dayStart(date, list));
+    comp.forEach(function (c, i) {
+      const p = c.p;
+      const row = Object.assign({}, p, { date: date, sort: i, time: c.time, stay: c.stay, travel: i === 0 ? 0 : c.travel });
+      const changed = p._new || !p.id || p.date !== date || String(p.sort) !== String(i) || p.time !== c.time ||
+        String(p.stay) !== String(c.stay) || String(p.travel) !== String(row.travel) || p !== ordered[i];
+      delete row._new; delete row._keepTravel;
+      if (changed) {
+        row.id = row.id || uid(); row.tripId = S.tripId; row.updatedAt = nowIso();
+        const op = { op: 'save', table: 'plans', row: row };
+        applyOp(S.ts.data, op); S.ts.outbox.push(op);
+      }
+    });
+    persist(); render(); flush();
+  }
+
   function viewPlans(d, t) {
     const days = T.tripDays(t.start, t.end);
-    const byDate = {};
-    d.plans.forEach(function (p) { (byDate[p.date] = byDate[p.date] || []).push(p); });
-    (d.flights || []).forEach(function (f) {
-      const dt = (f.depTime || '').slice(0, 10); if (!dt) return;
-      (byDate[dt] = byDate[dt] || []).push({ _flight: f, time: (f.depTime || '').slice(11, 16), id: f.id });
-    });
-    const extra = Object.keys(byDate).filter(function (k) { return days.indexOf(k) < 0; }).sort();
+    const extra = d.plans.map(function (p) { return p.date; }).filter(function (x, i, a) { return x && days.indexOf(x) < 0 && a.indexOf(x) === i; }).sort();
     const all = days.concat(extra);
     if (!all.length) return '<h1 class="page">每日行程</h1><div class="card"><div class="empty">先到「總覽 → 編輯旅程」填好出發日和回國日，這裡就會列出每一天。</div></div>';
+    if (S.day == null) { const today = T.todayIn(t.tz || 'Asia/Taipei'); S.day = all.indexOf(today) >= 0 ? today : 'all'; }
+    if (S.day !== 'all' && all.indexOf(S.day) < 0) S.day = 'all';
+    const tabs = '<div class="daytabs" role="tablist">' + [['all', '總覽', '']].concat(all.map(function (x) {
+      const n = days.indexOf(x);
+      return [x, n >= 0 ? '第 ' + (n + 1) + ' 天' : '其他', x.slice(5).replace('-', '/').replace(/^0/, '')];
+    })).map(function (x) {
+      return '<button role="tab" data-day="' + x[0] + '"' + (S.day === x[0] ? ' class="on" aria-selected="true"' : '') + '><small>' + esc(x[2]) + '</small>' + esc(x[1]) + '</button>';
+    }).join('') + '</div>';
+    return tabs + '<div id="map" class="mapbox"></div>' + (S.day === 'all' ? viewPlansAll(d, t, all, days) : viewDay(d, t, S.day, days));
+  }
+
+  function viewPlansAll(d, t, all, days) {
     const counts = {};
     d.plans.forEach(function (p) { counts[p.type] = (counts[p.type] || 0) + 1; });
-    return '<h1 class="page">每日行程</h1>' +
-      '<div class="card"><div class="row between"><b>整趟旅程</b><span><span class="chip">' + days.length + ' 天</span><span class="chip">' + d.plans.length + ' 個活動</span></span></div>' +
+    return '<div class="card"><div class="row between"><b>整趟旅程</b><span><span class="chip">' + days.length + ' 天</span><span class="chip">' + d.plans.length + ' 個地點</span></span></div>' +
       '<div style="margin-top:6px">' + Object.keys(counts).map(function (k) { return '<span class="chip">' + (T.PLAN_TYPES[k] || '') + ' ' + esc(k) + ' ' + counts[k] + '</span>'; }).join('') + '</div>' +
       '<div class="btns">' + (T.routePlaces(d.plans).length >= 2 ? '<a class="btn small" target="_blank" rel="noopener" href="' + routeUrl(T.routePlaces(d.plans)) + '">🗺️ 整趟路線</a>' : '') +
       '<button class="btn small" data-a="csv" data-kind="plans">⬇️ 匯出 CSV</button></div>' +
       '<button class="btn block primary" data-a="aiplan" style="margin-top:12px">✨ AI 排行程</button></div>' +
       all.map(function (date) {
-        const n = days.indexOf(date);
-        const list = (byDate[date] || []).sort(function (a, b) { return (a.time || '99').localeCompare(b.time || '99'); });
-        const dayPlaces = T.routePlaces(list.filter(function (x) { return !x._flight; }));
-        return '<div class="card"><div class="day"><div class="daytag"><small>DAY</small>' + (n >= 0 ? String(n + 1).padStart(2, '0') : '–') + '</div>' +
-          '<div class="grow"><b>' + T.md(date) + '</b>' + (dayPlaces.length >= 2 ? ' <a class="mapbtn" target="_blank" rel="noopener" href="' + routeUrl(dayPlaces) + '">當天路線</a>' : '') + '</div><button class="btn small" data-a="addplan" data-date="' + date + '" aria-label="新增這天的活動">＋</button></div>' +
-          (list.length ? '<ul class="list">' + list.map(function (p) {
-            if (p._flight) {
-              const f = p._flight;
-              return '<li class="item"><span class="time">' + esc(p.time) + '</span><span class="ico">✈️</span><div class="body" data-a="flight" data-id="' + esc(f.id) + '"><b>' + esc(f.flightNo || '航班') + '　' + esc(f.from || '') + ' → ' + esc(f.to || '') + '</b><span class="muted">' + esc(f.dir) + (f.arrTime ? '・抵達 ' + esc(f.arrTime.slice(11, 16)) : '') + (f.terminal ? '・' + esc(f.terminal) : '') + '</span></div></li>';
-            }
-            const map = p.place ? ' <a class="mapbtn" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(p.place) + '">地圖</a>' : '';
-            return '<li class="item' + (p.done ? ' done' : '') + '"><span class="time">' + esc(p.time || '') + '</span><span class="ico">' + (T.PLAN_TYPES[p.type] || '📝') + '</span>' +
-              '<div class="body" data-a="plan" data-id="' + esc(p.id) + '"><b>' + esc(p.title) + '</b>' +
-              (p.place || p.note ? '<span class="muted">' + esc(p.place || '') + (p.place && p.note ? '・' : '') + esc(p.note || '') + '</span>' : '') + '</div>' + map +
-              '<input type="checkbox" class="check" data-done="plans" data-id="' + esc(p.id) + '"' + (p.done ? ' checked' : '') + ' aria-label="完成"></li>';
-          }).join('') + '</ul>' : '<div class="muted">還沒排活動</div>') + '</div>';
+        const n = days.indexOf(date), items = dayItems(date);
+        const comp = items.length ? T.computeDay(items, dayStart(date, items)) : [];
+        const color = DAY_COLORS[Math.max(0, n) % DAY_COLORS.length];
+        return '<div class="card daycard" data-day="' + date + '"><div class="day"><div class="daytag" style="background:' + color + ';color:#fff"><small>DAY</small>' + (n >= 0 ? String(n + 1).padStart(2, '0') : '–') + '</div>' +
+          '<div class="grow"><b>' + T.md(date) + '</b><div class="muted">' + (items.length ? items.length + ' 個地點・' + comp[0].time + ' – ' + comp[comp.length - 1].end : '還沒排') + '</div></div><span>›</span></div>' +
+          (items.length ? '<div class="mini">' + comp.map(function (c) {
+            return '<span><b>' + c.time + '</b> ' + (T.PLAN_TYPES[c.p.type] || '📍') + ' ' + esc(c.p.title) + '</span>';
+          }).join('') + '</div>' : '') + '</div>';
       }).join('');
   }
+
+  function viewDay(d, t, date, days) {
+    const n = days.indexOf(date), items = dayItems(date), start = dayStart(date, items);
+    const comp = T.computeDay(items, start);
+    const flights = (d.flights || []).filter(function (f) { return (f.depTime || '').slice(0, 10) === date || (f.arrTime || '').slice(0, 10) === date; });
+    const places = T.routePlaces(items);
+    const dt = T.parseDate(date);
+    const long = dt ? dt.getUTCFullYear() + ' 年 ' + (dt.getUTCMonth() + 1) + ' 月 ' + dt.getUTCDate() + ' 日（' + T.WEEK[dt.getUTCDay()] + '）' : date;
+    let h = '<div class="card dayhead"><div class="row between" style="align-items:flex-start"><div><div class="dayname">' + (n >= 0 ? '第 ' + (n + 1) + ' 天' : '其他日期') + '</div><div class="muted">' + long + '</div></div>' +
+      '<button class="btn small" data-a="daystart" data-date="' + date + '">出發時間 <b>' + start + '</b></button></div>' +
+      flights.map(function (f) {
+        return '<div class="chip" style="margin-top:8px;display:inline-block" data-a="flight" data-id="' + esc(f.id) + '">✈️ ' + esc(f.flightNo || '') + ' ' + esc(f.from || '') + ' ' + esc((f.depTime || '').slice(11, 16)) + ' → ' + esc(f.to || '') + ' ' + esc((f.arrTime || '').slice(11, 16)) + '</div>';
+      }).join(' ') +
+      '<div class="btns">' + (items.length >= 2 ? '<button class="btn small primary" data-a="aitravel" data-date="' + date + '">✨ AI 估交通時間</button>' : '') +
+      (places.length >= 2 ? '<a class="btn small" target="_blank" rel="noopener" href="' + routeUrl(places) + '">🗺️ 當天路線</a>' : '') + '</div></div>';
+    if (!items.length) {
+      return h + '<div class="card"><div class="empty">這天還沒排。<br>按右下角 ＋ 自己加，或讓 AI 幫你排。</div><button class="btn block primary" data-a="aiplan">✨ AI 排行程</button></div>';
+    }
+    h += '<ol class="tl" id="tl" data-date="' + date + '">' + comp.map(function (c, i) {
+      const p = c.p;
+      const mode = p.mode || modeDefault();
+      const leg = i === 0 ? '' : '<div class="leg" data-a="leg" data-id="' + esc(p.id) + '" role="button" tabindex="0"><span class="tm">' + c.depart + '</span><span class="ldot"></span>' +
+        '<span class="legtxt">' + (T.MODES[mode] || '🚃') + ' 約 ' + T.durText(c.travel) + ' <small>' + esc(mode) + '</small>' +
+        (c.late ? ' <span class="warn">⚠️ 趕不上固定時間，會晚 ' + c.late + ' 分</span>' : '') + (c.wait ? ' <small class="muted">（早到 ' + c.wait + ' 分）</small>' : '') + '</span><span class="edit">✏️</span></div>';
+      const mapq = p.address || p.place || p.title;
+      return '<li class="stop' + (p.done ? ' done' : '') + '" data-id="' + esc(p.id) + '">' + leg +
+        '<div class="stoprow"><span class="tm"><b>' + c.time + '</b>' + (T.bool(p.fixed) ? '<small>📌 固定</small>' : '') + '</span><span class="num">' + (i + 1) + '</span>' +
+        '<div class="scard"><div class="row" style="align-items:flex-start"><div class="grow" data-a="plan" data-id="' + esc(p.id) + '" style="cursor:pointer"><b class="stitle">' + (T.PLAN_TYPES[p.type] || '📍') + ' ' + esc(p.title) + '</b>' +
+        (c.stay ? '<div class="stay">停留 ' + T.durText(c.stay) + '</div>' : '') + '</div>' +
+        '<span class="grip" data-grip title="按住拖拉排序" aria-label="按住拖拉排序">⠿</span></div>' +
+        (mapq ? '<a class="addr" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(mapq) + '">📍 ' + esc(p.address || '在地圖上找「' + mapq + '」') + '</a>' : '') +
+        (p.phone ? '<a class="addr" href="tel:' + esc(String(p.phone).replace(/[^\d+]/g, '')) + '">📞 ' + esc(p.phone) + '</a>' : '') +
+        (p.note ? '<div class="muted snote">' + esc(p.note) + '</div>' : '') +
+        '<label class="donebox"><input type="checkbox" data-done="plans" data-id="' + esc(p.id) + '"' + (p.done ? ' checked' : '') + '> 去過了</label></div></div></li>';
+    }).join('') + '</ol><div class="tl-end">預計 ' + comp[comp.length - 1].end + ' 結束這一天</div>';
+    return h;
+  }
+
+  function stayOptions(cur) {
+    const base = [0, 15, 30, 45, 60, 90, 120, 150, 180, 240, 300, 360, 480, 600];
+    if (cur != null && base.indexOf(Number(cur)) < 0) base.push(Number(cur));
+    return base.sort(function (a, b) { return a - b; }).map(function (m) { return [String(m), m ? T.durText(m) : '不停留']; });
+  }
+
   function planForm(p) {
     const t = S.ts.data.trip, days = T.tripDays(t.start, t.end);
-    const opts = days.map(function (x, i) { return [x, 'Day ' + (i + 1) + '　' + T.md(x)]; });
+    const isNew = !p.id;
+    const opts = days.map(function (x, i) { return [x, '第 ' + (i + 1) + ' 天　' + T.md(x)]; });
     if (p.date && days.indexOf(p.date) < 0) opts.push([p.date, T.md(p.date)]);
+    const type = p.type || '景點';
+    const stay = blankV(p.stay) ? (isNew ? T.STAY_DEFAULT[type] : (function () {
+      const items = dayItems(p.date), c = T.computeDay(items, dayStart(p.date, items)).find(function (x) { return x.p.id === p.id; });
+      return c ? c.stay : 60;
+    })()) : Number(p.stay);
     openForm({
-      title: p.id ? '編輯活動' : '新增活動',
+      title: isNew ? '新增地點' : '編輯地點', focus: isNew,
       fields: [
+        { key: 'title', label: '地點名稱', value: p.title, placeholder: '例如 龍洞灣海洋公園' },
+        { key: 'lookup', type: 'button', label: '🔍 AI 查地址、電話', hint: '會用 Google 搜尋幫你填好地址、電話和地圖座標，記得確認一下。' },
+        { key: 'address', label: '地址', value: p.address, placeholder: '可以手動填' },
+        { key: 'phone', label: '電話', type: 'tel', value: p.phone, placeholder: '例如 02-2490-9445' },
+        { key: 'lat', type: 'hidden', value: p.lat }, { key: 'lon', type: 'hidden', value: p.lon },
         opts.length ? { key: 'date', label: '哪一天', type: 'select', value: p.date || days[0], options: opts } : { key: 'date', label: '日期', type: 'date', value: p.date },
-        { key: 'time', label: '時間', type: 'time', value: p.time },
-        { key: 'type', label: '類型', type: 'select', value: p.type || '景點', options: Object.keys(T.PLAN_TYPES).map(function (k) { return [k, T.PLAN_TYPES[k] + ' ' + k]; }) },
-        { key: 'title', label: '要做什麼', value: p.title, placeholder: '例如 清水寺、搭 JR 到大阪' },
-        { key: 'place', label: '地點（可開地圖）', value: p.place, placeholder: '例如 清水寺' },
-        { key: 'note', label: '備註', type: 'textarea', value: p.note, placeholder: '航班號碼、訂位代號、注意事項…' }
+        { key: 'type', label: '類型', type: 'select', value: type, options: Object.keys(T.PLAN_TYPES).map(function (k) { return [k, T.PLAN_TYPES[k] + ' ' + k]; }) },
+        { key: 'stay', label: '停留多久', type: 'select', value: String(stay), options: stayOptions(stay) },
+        { key: 'mode', label: '從上一站怎麼過來', type: 'select', value: p.mode || modeDefault(), options: Object.keys(T.MODES).map(function (k) { return [k, T.MODES[k] + ' ' + k]; }) },
+        { key: 'travel', label: '交通時間（分鐘）', type: 'number', value: blankV(p.travel) || (isNew && !Number(p.travel)) ? '' : p.travel, placeholder: '空白＝自動估算', hint: '第一站不用填。之後也可以在時間軸上點交通那一行修改。' },
+        { key: 'fixed', type: 'checkbox', label: '📌 固定時間（例如訂位、表演、集合）', value: T.bool(p.fixed) },
+        { key: 'time', label: '固定在幾點', type: 'time', value: T.bool(p.fixed) ? p.time : '' },
+        { key: 'note', label: '備註', type: 'textarea', value: p.note, placeholder: '訂位代號、要帶的東西、營業時間…' }
+      ],
+      onInput: function (v, root) {
+        root.querySelector('[data-k="time"]').style.display = v.fixed ? '' : 'none';
+      },
+      onAction: async function (act, v, set, btn) {
+        if (act !== 'lookup') return;
+        if (!v.title) { toast('先填地點名稱'); return; }
+        const hint = document.getElementById('h_lookup');
+        btn.disabled = true; btn.textContent = '查詢中…（約 5～15 秒）';
+        try {
+          const j = await api({ action: 'aiPlace', tripId: S.tripId, code: S.ts.code, q: v.title, hint: v.address });
+          const pl = j.place;
+          if (pl.address) set('address', pl.address);
+          if (pl.phone) set('phone', pl.phone);
+          set('lat', pl.lat); set('lon', pl.lon);
+          if (hint) hint.textContent = '找到：' + pl.name + (pl.hours ? '・' + pl.hours : '') + (pl.phone ? '' : '（查不到電話）') + (pl.lat ? '' : '（沒有座標，地圖上不會出現）');
+        } catch (e) { toast(e.message); }
+        btn.disabled = false; btn.textContent = '🔍 AI 查地址、電話';
+      },
+      onSave: function (v) {
+        if (!v.title) { toast('請填地點名稱'); return false; }
+        if (v.fixed && !v.time) { toast('請填固定在幾點'); return false; }
+        if (!v.date) { toast('請選日期'); return false; }
+        const row = Object.assign({}, p, {
+          title: v.title, address: v.address, phone: v.phone, lat: v.lat, lon: v.lon, date: v.date, type: v.type,
+          stay: Number(v.stay), mode: v.mode, travel: v.travel === '' ? '' : Math.max(0, Math.round(Number(v.travel) || 0)),
+          fixed: !!v.fixed, note: v.note, place: (p.place && p.place !== p.title) ? p.place : v.title
+        });
+        if (v.travel !== '') row._keepTravel = true;
+        if (v.fixed) row.time = v.time;
+        if (isNew) { row.id = uid(); row.done = false; row._new = true; }
+        const list = dayItems(v.date).filter(function (x) { return x.id !== row.id; });
+        const oldIdx = dayItems(v.date).findIndex(function (x) { return x.id === row.id; });
+        let pos = oldIdx >= 0 ? oldIdx : list.length;
+        if (oldIdx < 0 && row.fixed) {
+          const comp = T.computeDay(list, dayStart(v.date, list));
+          pos = comp.findIndex(function (c) { return T.hm(c.time) > T.hm(row.time); });
+          if (pos < 0) pos = list.length;
+        }
+        if (pos > 0 && row.travel === '') { const est = T.estimateTravel(list[pos - 1], row, row.mode); if (est) row.travel = est; }
+        list.splice(pos, 0, row);
+        if (!isNew && p.date && p.date !== v.date) {
+          const rest = dayItems(p.date).filter(function (x) { return x.id !== row.id; });
+          setTimeout(function () { commitDay(p.date, rest); }, 0);
+        }
+        commitDay(v.date, list);
+      },
+      onDelete: isNew ? null : function () {
+        commitDay(p.date, dayItems(p.date).filter(function (x) { return x.id !== p.id; }), [{ op: 'delete', table: 'plans', id: p.id }]);
+      }
+    });
+  }
+
+  function legForm(id) {
+    const p = S.ts.data.plans.find(function (x) { return x.id === id; }); if (!p) return;
+    const items = dayItems(p.date), i = items.findIndex(function (x) { return x.id === id; });
+    const c = T.computeDay(items, dayStart(p.date, items))[i];
+    openForm({
+      title: '交通：' + (items[i - 1] ? items[i - 1].title : '') + ' → ' + p.title,
+      fields: [
+        { key: 'mode', label: '交通方式', type: 'select', value: p.mode || modeDefault(), options: Object.keys(T.MODES).map(function (k) { return [k, T.MODES[k] + ' ' + k]; }) },
+        { key: 'travel', label: '要花多久（分鐘）', type: 'number', value: c ? c.travel : T.TRAVEL_DEFAULT, hint: '改完後，後面每一站的時間會自動跟著調整。' }
       ],
       onSave: function (v) {
-        if (!v.title) { toast('請填要做什麼'); return false; }
-        save('plans', Object.assign({}, p, v, { done: !!p.done }));
-      },
-      onDelete: p.id ? function () { del('plans', p.id); } : null
+        const m = Math.max(0, Math.round(Number(v.travel) || 0));
+        commitDay(p.date, items.map(function (x) { return x.id === id ? Object.assign({}, x, { mode: v.mode, travel: m, _keepTravel: true }) : x; }));
+      }
     });
+  }
+
+  function dayStartForm(date) {
+    const items = dayItems(date), t = S.ts.data.trip;
+    openForm({
+      title: '這天幾點出發？',
+      fields: [{ key: 'start', label: '出發時間', type: 'time', value: dayStart(date, items), hint: items[0] && T.bool(items[0].fixed) ? '第一站是固定時間，會以它為準。' : '改完後，整天的時間會自動跟著調整。' }],
+      onSave: function (v) {
+        if (!v.start) return false;
+        const ds = Object.assign({}, t.dayStarts || {}); ds[date] = v.start;
+        const trip = Object.assign({}, t, { dayStarts: ds, updatedAt: nowIso() });
+        commitDay(date, items, [{ op: 'save', table: 'trips', row: trip }]);
+      }
+    });
+  }
+
+  async function aiTravel(date) {
+    const items = dayItems(date);
+    if (items.length < 2) { toast('這天至少要兩個地點'); return; }
+    const legs = items.slice(1).map(function (p, i) {
+      const a = items[i], k = T.km(a, p);
+      return { from: { name: a.title, address: a.address || a.place }, to: { name: p.title, address: p.address || p.place }, mode: p.mode || modeDefault(), km: k ? k.toFixed(1) : '' };
+    });
+    showBusy('AI 正在估算交通時間…');
+    try {
+      const j = await api({ action: 'aiTravel', tripId: S.tripId, code: S.ts.code, legs: legs });
+      closeForm();
+      commitDay(date, items.map(function (p, i) { return i === 0 ? p : Object.assign({}, p, { travel: j.minutes[i - 1], mode: p.mode || modeDefault(), _keepTravel: true }); }));
+      toast(j.note || '交通時間估好了，時刻已更新');
+    } catch (e) { closeForm(); toast(e.message); }
+  }
+
+  /* 拖拉排序：按住右邊的 ⠿ 上下拖 */
+  function bindDrag() {
+    const list = document.getElementById('tl'); if (!list) return;
+    list.addEventListener('pointerdown', function (ev) {
+      const grip = ev.target.closest('[data-grip]'); if (!grip) return;
+      ev.preventDefault();
+      const lis = Array.prototype.filter.call(list.children, function (x) { return x.matches('li.stop'); });
+      const li = grip.closest('li.stop'), idx = lis.indexOf(li);
+      const y0 = ev.pageY;
+      const tops = lis.map(function (x) { const r = x.getBoundingClientRect(); return { top: r.top + window.scrollY, h: r.height }; });
+      const gap = lis.length > 1 ? Math.max(0, tops[1].top - tops[0].top - tops[0].h) : 0;
+      let target = idx, lastY = ev.clientY, raf = 0;
+      li.classList.add('dragging');
+      try { grip.setPointerCapture(ev.pointerId); } catch (e) { }
+      const shift = function () {
+        const dy = (lastY + window.scrollY) - y0;
+        li.style.transform = 'translateY(' + dy + 'px)';
+        const mid = tops[idx].top + tops[idx].h / 2 + dy;
+        target = idx;
+        for (let k = 0; k < idx; k++) if (mid < tops[k].top + tops[k].h / 2) { target = k; break; }
+        for (let k = lis.length - 1; k > idx; k--) if (mid > tops[k].top + tops[k].h / 2) { target = k; break; }
+        const hh = tops[idx].h + gap;
+        lis.forEach(function (x, k) {
+          if (x === li) return;
+          let s = 0;
+          if (idx < target && k > idx && k <= target) s = -hh;
+          if (idx > target && k < idx && k >= target) s = hh;
+          x.style.transform = s ? 'translateY(' + s + 'px)' : '';
+        });
+      };
+      const loop = function () {   // 拖到畫面邊緣時自動捲動
+        if (lastY < 90) window.scrollBy(0, -10); else if (lastY > window.innerHeight - 140) window.scrollBy(0, 10);
+        shift(); raf = requestAnimationFrame(loop);
+      };
+      const move = function (e) { lastY = e.clientY; };
+      const end = function () {
+        cancelAnimationFrame(raf);
+        grip.removeEventListener('pointermove', move); grip.removeEventListener('pointerup', end); grip.removeEventListener('pointercancel', end);
+        lis.forEach(function (x) { x.style.transform = ''; });
+        li.classList.remove('dragging');
+        S.dragEnd = Date.now();
+        if (target !== idx) {
+          const date = list.dataset.date, before = dayItems(date), arr = before.slice();
+          const m = arr.splice(idx, 1)[0]; arr.splice(target, 0, m);
+          // 前一站換人的，交通時間重新估（有座標用距離估，沒有就用預設）
+          const prevOf = {};
+          before.forEach(function (x, k) { prevOf[x.id] = k ? before[k - 1].id : null; });
+          const fixed = arr.map(function (x, k) { return k && prevOf[x.id] !== arr[k - 1].id ? Object.assign({}, x, { travel: '' }) : x; });
+          commitDay(date, fixed);
+          toast('順序改好了，交通時間已重新估算；想更準可以按「AI 估交通時間」');
+        }
+      };
+      grip.addEventListener('pointermove', move); grip.addEventListener('pointerup', end); grip.addEventListener('pointercancel', end);
+      raf = requestAnimationFrame(loop);
+    });
+  }
+
+  /* 地圖（Leaflet + OpenStreetMap，免費、不用金鑰） */
+  let leafletP = null;
+  function loadLeaflet() {
+    if (window.L) return Promise.resolve();
+    if (leafletP) return leafletP;
+    leafletP = new Promise(function (res, rej) {
+      const css = document.createElement('link'); css.rel = 'stylesheet'; css.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+      document.head.appendChild(css);
+      const s = document.createElement('script'); s.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+      s.onload = res; s.onerror = function () { leafletP = null; rej(new Error('map')); };
+      document.head.appendChild(s);
+    });
+    return leafletP;
+  }
+  function paintMap() {
+    const box = document.getElementById('map'); if (!box) return;
+    const t = S.ts.data.trip, days = T.tripDays(t.start, t.end);
+    const dates = S.day === 'all' ? days : [S.day];
+    const groups = dates.map(function (date) {
+      const items = dayItems(date);
+      return { color: DAY_COLORS[Math.max(0, days.indexOf(date)) % DAY_COLORS.length], pts: items.map(function (p, i) { return { p: p, n: i + 1 }; }).filter(function (x) { return Number(x.p.lat) && Number(x.p.lon); }) };
+    });
+    const total = groups.reduce(function (s, g) { return s + g.pts.length; }, 0);
+    if (S.map) { try { S.map.remove(); } catch (e) { } S.map = null; }
+    if (!total) { box.className = 'mapbox empty'; box.innerHTML = '🗺️ 地點按「🔍 AI 查地址、電話」查過之後，就會出現在地圖上。'; return; }
+    box.className = 'mapbox'; box.innerHTML = '<div class="muted" style="padding:12px">地圖載入中…</div>';
+    loadLeaflet().then(function () {
+      const b = document.getElementById('map'); if (!b || b !== box) return;
+      b.innerHTML = '';
+      const map = window.L.map(b, { scrollWheelZoom: false }); S.map = map;
+      window.L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
+      const all = [];
+      groups.forEach(function (g) {
+        const ll = g.pts.map(function (x) { return [Number(x.p.lat), Number(x.p.lon)]; });
+        if (ll.length > 1) window.L.polyline(ll, { color: g.color, weight: 3, opacity: 0.85, dashArray: '6 6' }).addTo(map);
+        g.pts.forEach(function (x) {
+          const at = [Number(x.p.lat), Number(x.p.lon)]; all.push(at);
+          window.L.marker(at, { icon: window.L.divIcon({ className: 'pin', html: '<span style="background:' + g.color + '">' + x.n + '</span>', iconSize: [28, 28], iconAnchor: [14, 14] }) })
+            .addTo(map).bindPopup('<b>' + esc(x.p.title) + '</b>' + (x.p.address ? '<br>' + esc(x.p.address) : ''));
+        });
+      });
+      if (all.length === 1) map.setView(all[0], 15); else map.fitBounds(all, { padding: [28, 28], maxZoom: 16 });
+    }).catch(function () { const b = document.getElementById('map'); if (b) { b.className = 'mapbox empty'; b.textContent = '地圖載入失敗（可能沒網路）'; } });
   }
 
   /* 旅費記帳 */
@@ -983,9 +1282,15 @@
     const d = S.ts.data, t = d.trip, members = t.members || [];
     const nm = String(t.name || '旅程').replace(/[\\/:*?"<>|]/g, '');
     const plans = function () {
-      return [['日期', '時間', '類型', '活動', '地點', '備註', '完成']].concat(d.plans.slice().sort(function (a, b) {
-        return ((a.date || '') + (a.time || '')).localeCompare((b.date || '') + (b.time || ''));
-      }).map(function (p) { return [p.date, p.time, p.type, p.title, p.place, p.note, p.done ? '✓' : '']; }));
+      const rows = [];
+      d.plans.map(function (p) { return p.date; }).filter(function (x, i, a) { return x && a.indexOf(x) === i; }).sort().forEach(function (date) {
+        const items = dayItems(date);
+        T.computeDay(items, dayStart(date, items)).forEach(function (c, i) {
+          const p = c.p;
+          rows.push([p.date, c.time, i ? (p.mode || '') + ' ' + c.travel + ' 分' : '', p.type, p.title, p.address || p.place, p.phone, c.stay, T.bool(p.fixed) ? '固定' : '', p.note, p.done ? '✓' : '']);
+        });
+      });
+      return [['日期', '時間', '交通（從上一站）', '類型', '地點', '地址', '電話', '停留（分）', '固定時間', '備註', '去過']].concat(rows);
     };
     const expenses = function () {
       return [['日期', '項目', '分類', '金額', '幣別', '匯率', '匯率日期', '台幣', '付款人', '分攤的人', '備註']].concat(d.expenses.slice().sort(function (a, b) {
@@ -1184,10 +1489,28 @@
         const picked = Array.prototype.slice.call($sheet.querySelectorAll('[data-pick]:checked')).map(function (el) { return items[+el.dataset.pick]; });
         if (!picked.length) { toast('沒有勾選任何項目'); return; }
         closeForm();
-        saveMany('plans', picked.map(function (it) { return { date: it.date, time: it.time, type: it.type, title: it.title, place: it.place, note: it.note, done: false }; }));
+        addAiPlans(picked);
         toast('已加入 ' + picked.length + ' 項行程');
       }
     };
+  }
+  function addAiPlans(picked) {
+    const t = S.ts.data.trip, ds = Object.assign({}, t.dayStarts || {});
+    const byDate = {};
+    picked.forEach(function (it) { (byDate[it.date] = byDate[it.date] || []).push(it); });
+    let tripChanged = false;
+    Object.keys(byDate).forEach(function (date) {
+      const rows = byDate[date].sort(function (a, b) { return (a.time || '').localeCompare(b.time || ''); }).map(function (it) {
+        return { id: uid(), _new: true, date: date, title: it.title, type: it.type, place: it.place || it.title, address: it.address || '', note: it.note, done: false,
+          stay: it.stay === '' || it.stay == null ? '' : it.stay, travel: it.travel, mode: it.mode || modeDefault(), time: it.time, _keepTravel: true };
+      });
+      const existing = dayItems(date);
+      if (!existing.length && !ds[date] && rows[0].time) { ds[date] = rows[0].time; tripChanged = true; }
+      rows[0]._keepTravel = !!existing.length && Number(rows[0].travel) > 0;
+      byDate[date] = existing.concat(rows);
+    });
+    const extra = tripChanged ? [{ op: 'save', table: 'trips', row: Object.assign({}, t, { dayStarts: ds, updatedAt: nowIso() }) }] : [];
+    Object.keys(byDate).forEach(function (date, i) { commitDay(date, byDate[date], i === 0 ? extra : []); });
   }
   function saveMany(table, rows) {
     rows.forEach(function (r) {

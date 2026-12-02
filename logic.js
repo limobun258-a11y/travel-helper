@@ -66,6 +66,7 @@
     if (!data.flights) data.flights = [];
     if (data.trip) {
       if (!Array.isArray(data.trip.members)) data.trip.members = [];
+      if (!data.trip.dayStarts || typeof data.trip.dayStarts !== 'object' || Array.isArray(data.trip.dayStarts)) data.trip.dayStarts = {};
       if (!data.trip.catBudgets || typeof data.trip.catBudgets !== 'object' || Array.isArray(data.trip.catBudgets)) data.trip.catBudgets = {};
       data.trip.budget = num(data.trip.budget);
     }
@@ -174,7 +175,75 @@
     catch (e) { return ''; }
   }
 
-  const api = { weatherText, rulerSteps, toCsv, routePlaces, clockIn, CURRENCIES, TIMEZONES, EXPENSE_CATS, PLAN_TYPES, WEEK, todayIn, parseDate, daysBetween, tripDays, md, money, num, bool, normalize, balances, settle };
+
+  /* ---------- 時間軸計算 ---------- */
+  const MODES = { 開車: '🚗', 大眾運輸: '🚃', 走路: '🚶' };
+  const STAY_DEFAULT = { 景點: 60, 餐廳: 60, 購物: 60, 住宿: 0, 交通: 0, 航班: 0, 其他: 30 };
+  const TRAVEL_DEFAULT = 30;
+  function hm(s) { const m = /^(\d{1,2}):(\d{2})/.exec(s || ''); return m ? (+m[1]) * 60 + (+m[2]) : null; }
+  function fmtHM(n) { n = ((Math.round(n) % 1440) + 1440) % 1440; return String(Math.floor(n / 60)).padStart(2, '0') + ':' + String(n % 60).padStart(2, '0'); }
+  function blank(v) { return v === '' || v == null; }
+  function durText(min) {
+    min = Math.round(min);
+    if (min < 60) return min + ' 分';
+    return Math.floor(min / 60) + ' 小時' + (min % 60 ? ' ' + (min % 60) + ' 分' : '');
+  }
+  /** 一天的排序：有 sort 照 sort，舊資料照時間 */
+  function sortDay(items) {
+    return items.slice().sort(function (a, b) {
+      const sa = blank(a.sort) ? null : Number(a.sort), sb = blank(b.sort) ? null : Number(b.sort);
+      if (sa !== null && sb !== null && sa !== sb) return sa - sb;
+      return (a.time || '99:99').localeCompare(b.time || '99:99');
+    });
+  }
+  /**
+   * 依出發時間、停留、交通往下推算每一站的時刻。
+   * 固定時間的站：時刻不動，趕不上會標 late（分鐘），太早到會標 wait。
+   * 舊資料沒填停留時間：用原本前後兩站的時間差反推。
+   */
+  function computeDay(items, start) {
+    const travelOf = function (i) { return i === 0 ? 0 : (blank(items[i].travel) ? TRAVEL_DEFAULT : num(items[i].travel)); };
+    const stayOf = function (i) {
+      const p = items[i];
+      if (!blank(p.stay)) return num(p.stay);
+      const a = hm(p.time), nx = items[i + 1], b = nx && hm(nx.time);
+      if (a !== null && b !== null && b > a) return Math.max(0, b - a - travelOf(i + 1));
+      return STAY_DEFAULT[p.type] != null ? STAY_DEFAULT[p.type] : 30;
+    };
+    let cur = hm(start);
+    if (cur === null) cur = items.length && hm(items[0].time) !== null ? hm(items[0].time) : 9 * 60;
+    return items.map(function (p, i) {
+      const travel = travelOf(i), depart = cur;
+      const arrive = i === 0 ? cur : cur + travel;
+      let t = arrive, late = 0, wait = 0;
+      if (bool(p.fixed) && hm(p.time) !== null) {
+        t = hm(p.time);
+        if (i > 0) { if (arrive > t) late = arrive - t; else wait = t - arrive; }
+      }
+      const stay = stayOf(i);
+      cur = t + stay;
+      return { p: p, time: fmtHM(t), depart: fmtHM(depart), travel: travel, stay: stay, late: late, wait: wait, end: fmtHM(cur) };
+    });
+  }
+  /** 兩點直線距離（公里） */
+  function km(a, b) {
+    const la1 = num(a.lat), lo1 = num(a.lon), la2 = num(b.lat), lo2 = num(b.lon);
+    if (!la1 || !lo1 || !la2 || !lo2) return null;
+    const R = 6371, r = Math.PI / 180;
+    const dla = (la2 - la1) * r, dlo = (lo2 - lo1) * r;
+    const h = Math.sin(dla / 2) ** 2 + Math.cos(la1 * r) * Math.cos(la2 * r) * Math.sin(dlo / 2) ** 2;
+    return 2 * R * Math.asin(Math.sqrt(h));
+  }
+  /** 沒有 AI 時的粗估：依直線距離與交通方式 */
+  function estimateTravel(a, b, mode) {
+    const d = km(a, b);
+    if (d === null) return null;
+    if (mode === '走路') return Math.max(5, Math.round(d * 1.3 / 4.5 * 60));
+    if (mode === '開車') return Math.max(5, Math.round(d * 1.3 / 35 * 60 + 5));
+    return Math.max(10, Math.round(d * 1.3 / 22 * 60 + 10));
+  }
+
+  const api = { MODES, STAY_DEFAULT, TRAVEL_DEFAULT, hm, fmtHM, durText, sortDay, computeDay, km, estimateTravel, weatherText, rulerSteps, toCsv, routePlaces, clockIn, CURRENCIES, TIMEZONES, EXPENSE_CATS, PLAN_TYPES, WEEK, todayIn, parseDate, daysBetween, tripDays, md, money, num, bool, normalize, balances, settle };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.TH = api;
 })(this);

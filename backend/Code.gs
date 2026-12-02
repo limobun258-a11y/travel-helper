@@ -17,18 +17,19 @@
  */
 
 const ADMIN_PASSWORD = 'CHANGE_ME';   // ← 改成你的主密碼（至少 6 碼）
-const VERSION = 3;                     // 倉庫版本，網頁用來判斷要不要提醒更新
+const VERSION = 4;                     // 倉庫版本，網頁用來判斷要不要提醒更新
 
 const TABLES = {
-  trips:     { name: '旅程', cols: ['id', 'name', 'dest', 'start', 'end', 'tz', 'currency', 'members', 'code', 'note', 'createdAt', 'updatedAt', 'budget', 'catBudgets', 'city', 'lat', 'lon'] },
-  plans:     { name: '行程', cols: ['id', 'tripId', 'date', 'time', 'type', 'title', 'place', 'note', 'done', 'updatedAt'] },
+  trips:     { name: '旅程', cols: ['id', 'name', 'dest', 'start', 'end', 'tz', 'currency', 'members', 'code', 'note', 'createdAt', 'updatedAt', 'budget', 'catBudgets', 'city', 'lat', 'lon', 'dayStarts'] },
+  plans:     { name: '行程', cols: ['id', 'tripId', 'date', 'time', 'type', 'title', 'place', 'note', 'done', 'updatedAt', 'address', 'phone', 'lat', 'lon', 'stay', 'travel', 'mode', 'fixed', 'sort'] },
   expenses:  { name: '記帳', cols: ['id', 'tripId', 'date', 'title', 'category', 'amount', 'currency', 'rate', 'rateDate', 'twd', 'payer', 'sharers', 'note', 'updatedAt'] },
   payments:  { name: '還款', cols: ['id', 'tripId', 'date', 'from', 'to', 'amount', 'note', 'updatedAt'] },
   checklist: { name: '清單', cols: ['id', 'tripId', 'group', 'text', 'done', 'sort', 'updatedAt'] },
   flights:   { name: '航班', cols: ['id', 'tripId', 'dir', 'flightNo', 'airline', 'from', 'to', 'depTime', 'arrTime', 'terminal', 'seat', 'bookingRef', 'note', 'updatedAt'] }
 };
 const CHILD_TABLES = ['plans', 'expenses', 'payments', 'checklist', 'flights'];
-const JSON_FIELDS = ['members', 'sharers', 'catBudgets'];
+const JSON_FIELDS = ['members', 'sharers', 'catBudgets', 'dayStarts'];
+const OBJ_FIELDS = ['catBudgets', 'dayStarts'];   // 這兩個是物件，其他是陣列
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';   // 拿掉容易看錯的 0 O 1 I
 
 const DEFAULT_CHECKLIST = [
@@ -76,6 +77,8 @@ function handle_(req) {
   try {
     if (req.action === 'aiPlan') return aiPlan_(req);
     if (req.action === 'aiReceipt') return aiReceipt_(req);
+    if (req.action === 'aiPlace') return aiPlace_(req);
+    if (req.action === 'aiTravel') return aiTravel_(req);
     if (req.action === 'aiStatus') return { ok: true, ai: !!aiKey_() };
   } catch (err) {
     return { ok: false, error: err.message || String(err), code: err.code || '' };
@@ -253,7 +256,7 @@ function read_(table) {
     const o = {};
     cols.forEach(function (c, i) {
       let v = vals[i];
-      if (JSON_FIELDS.indexOf(c) >= 0) { const d = c === 'catBudgets' ? {} : []; try { v = v === '' ? d : JSON.parse(v); } catch (e) { v = d; } }
+      if (JSON_FIELDS.indexOf(c) >= 0) { const d = OBJ_FIELDS.indexOf(c) >= 0 ? {} : []; try { v = v === '' ? d : JSON.parse(v); } catch (e) { v = d; } }
       else v = String(v);
       o[c] = v;
     });
@@ -278,7 +281,7 @@ function upsert_(table, row) {
   const cols = TABLES[table].cols;
   const vals = cols.map(function (c) {
     const v = row[c];
-    if (JSON_FIELDS.indexOf(c) >= 0) return JSON.stringify(v || (c === 'catBudgets' ? {} : []));
+    if (JSON_FIELDS.indexOf(c) >= 0) return JSON.stringify(v || (OBJ_FIELDS.indexOf(c) >= 0 ? {} : []));
     return v === undefined || v === null ? '' : String(v);
   });
   const at = rowIndex_(sh, row.id);
@@ -312,9 +315,10 @@ function newCode_() {
 
 /* ---------- AI（Gemini） ---------- */
 
-const AI_DAILY_LIMIT = 40;       // 每趟旅程每天最多幾次
+const AI_DAILY_LIMIT = 100;      // 每趟旅程每天最多幾次
 const PLAN_TYPES = ['航班', '交通', '景點', '餐廳', '住宿', '購物', '其他'];
 const EXPENSE_CATS = ['機票', '住宿', '交通', '餐飲', '門票', '購物', '其他'];
+const MODES = ['開車', '大眾運輸', '走路'];
 
 function aiKey_() {
   return PropertiesService.getScriptProperties().getProperty('GEMINI_API_KEY') || '';
@@ -362,14 +366,14 @@ function aiQuota_(tripId) {
 }
 
 /** 呼叫 Gemini，要求只回 JSON，並把回應解析成物件 */
-function aiJson_(parts) {
+function aiJson_(parts, tools) {
   const key = aiKey_();
   if (!key) fail_('主揪還沒設定 AI 金鑰（GEMINI_API_KEY）', 'NOKEY');
   const model = aiModel_(key);
   const res = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent', {
     method: 'post', contentType: 'application/json', muteHttpExceptions: true,
     headers: { 'x-goog-api-key': key },
-    payload: JSON.stringify({ contents: [{ role: 'user', parts: parts }], generationConfig: { temperature: 0.4 } })
+    payload: JSON.stringify(Object.assign({ contents: [{ role: 'user', parts: parts }], generationConfig: { temperature: 0.4 } }, tools ? { tools: tools } : {}))
   });
   const code = res.getResponseCode();
   const body = JSON.parse(res.getContentText() || '{}');
@@ -412,7 +416,8 @@ function aiPlan_(req) {
     'type 只能是：' + PLAN_TYPES.join('、') + '；note 一句話寫重點（交通方式、要不要預約、大概停留多久）；',
     '不要編造不存在的店家或景點，不確定的寫「建議出發前確認營業時間」。',
     '只回傳 JSON，不要其他文字，格式：',
-    '{"days":[{"date":"YYYY-MM-DD","items":[{"time":"09:00","type":"景點","title":"…","place":"…","note":"…"}]}],"tips":"整體建議一兩句"}'
+    'stay 是建議停留分鐘數；travel 是從前一站過來的交通分鐘數（每天第一項填 0）；mode 只能是 開車、大眾運輸、走路；address 寫完整地址（不確定就留空）。',
+    '{"days":[{"date":"YYYY-MM-DD","items":[{"time":"09:00","type":"景點","title":"…","place":"…","address":"…","stay":60,"travel":0,"mode":"大眾運輸","note":"…"}]}],"tips":"整體建議一兩句"}'
   ].filter(Boolean).join('\n');
   const r = aiJson_([{ text: prompt }]);
   const out = [];
@@ -424,7 +429,11 @@ function aiPlan_(req) {
         date: d.date,
         time: /^\d{1,2}:\d{2}$/.test(it.time || '') ? ('0' + it.time).slice(-5) : '',
         type: PLAN_TYPES.indexOf(it.type) >= 0 ? it.type : '景點',
-        title: String(it.title).slice(0, 60), place: String(it.place || '').slice(0, 80), note: String(it.note || '').slice(0, 200)
+        title: String(it.title).slice(0, 60), place: String(it.place || '').slice(0, 80), note: String(it.note || '').slice(0, 200),
+        address: String(it.address || '').slice(0, 120),
+        stay: Math.max(0, Math.min(600, Math.round(Number(it.stay) || 0))) || '',
+        travel: Math.max(0, Math.min(600, Math.round(Number(it.travel) || 0))),
+        mode: MODES.indexOf(it.mode) >= 0 ? it.mode : ''
       });
     });
   });
@@ -457,4 +466,55 @@ function aiReceipt_(req) {
       low: d.confidence === 'low'
     }
   };
+}
+
+
+/** 用 Google 搜尋查地點的地址、電話、座標 */
+function aiPlace_(req) {
+  const trip = checkTrip_(req);
+  const q = String(req.q || '').trim().slice(0, 100);
+  if (!q) fail_('請先填地點名稱');
+  aiQuota_(trip.id);
+  const prompt = [
+    '請用 Google 搜尋，找出這個地點目前正確的資訊：「' + q + '」' + (req.hint ? '（補充：' + String(req.hint).slice(0, 100) + '）' : ''),
+    '這趟旅程的目的地是：' + (trip.dest || trip.name) + '。同名地點很多時，選在目的地附近的那一個。',
+    '只回傳 JSON，不要其他文字：',
+    '{"name":"正式名稱","address":"完整地址（要能在 Google 地圖搜到）","phone":"電話，外國要含國碼，例如 +81-86-272-1148；查不到留空","lat":緯度數字,"lon":經度數字,"hours":"營業時間一句話；查不到留空"}',
+    '找不到這個地點就回傳 {"name":""}。電話和地址不確定就留空，絕對不要編造。'
+  ].join('\n');
+  const r = aiJson_([{ text: prompt }], [{ google_search: {} }]);
+  const d = r.data || {};
+  if (!d.name) fail_('找不到「' + q + '」，換個寫法或加上城市名再試');
+  const lat = Number(d.lat), lon = Number(d.lon);
+  return {
+    ok: true, model: r.model,
+    place: {
+      name: String(d.name).slice(0, 80), address: String(d.address || '').slice(0, 160),
+      phone: String(d.phone || '').replace(/[^\d+\-() ]/g, '').slice(0, 30), hours: String(d.hours || '').slice(0, 120),
+      lat: isFinite(lat) && lat !== 0 ? lat.toFixed(5) : '', lon: isFinite(lon) && lon !== 0 ? lon.toFixed(5) : ''
+    }
+  };
+}
+
+/** 估算一天裡每一段的交通時間 */
+function aiTravel_(req) {
+  const trip = checkTrip_(req);
+  const legs = (req.legs || []).slice(0, 20);
+  if (!legs.length) fail_('這天至少要有兩個地點才需要估交通時間');
+  aiQuota_(trip.id);
+  const lines = legs.map(function (l, i) {
+    const f = l.from || {}, t = l.to || {};
+    return (i + 1) + '. ' + (f.name || '') + (f.address ? '（' + f.address + '）' : '') + ' → ' + (t.name || '') + (t.address ? '（' + t.address + '）' : '') +
+      '，交通方式：' + (MODES.indexOf(l.mode) >= 0 ? l.mode : '大眾運輸') + (l.km ? '，直線距離約 ' + l.km + ' 公里' : '');
+  });
+  const prompt = [
+    '你熟悉 ' + (trip.dest || trip.name) + ' 的交通。請估算下面每一段「門到門」的交通時間（分鐘），',
+    '大眾運輸要含走路到車站和等車，開車要含找停車位，用一般觀光客的速度估，寧可多估一點。',
+    lines.join('\n'),
+    '只回傳 JSON，不要其他文字：{"minutes":[每一段的分鐘數，順序跟上面一樣],"note":"一句提醒（可留空）"}'
+  ].join('\n');
+  const r = aiJson_([{ text: prompt }]);
+  const m = (r.data.minutes || []).map(function (x) { return Math.max(1, Math.min(720, Math.round(Number(x) || 0))); });
+  if (m.length !== legs.length) fail_('AI 回的段數對不起來，再試一次');
+  return { ok: true, minutes: m, note: String(r.data.note || '').slice(0, 200), model: r.model };
 }
