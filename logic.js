@@ -243,7 +243,81 @@
     return Math.max(10, Math.round(d * 1.3 / 22 * 60 + 10));
   }
 
-  const api = { MODES, STAY_DEFAULT, TRAVEL_DEFAULT, hm, fmtHM, durText, sortDay, computeDay, km, estimateTravel, weatherText, rulerSteps, toCsv, routePlaces, clockIn, CURRENCIES, TIMEZONES, EXPENSE_CATS, PLAN_TYPES, WEEK, todayIn, parseDate, daysBetween, tripDays, md, money, num, bool, normalize, balances, settle };
+
+  /* ---------- 自動排順：找繞最少路的順序 ---------- */
+  function hasGeo(p) { return !!(num(p.lat) && num(p.lon)); }
+  function pathKm(list) {
+    let s = 0;
+    for (let i = 1; i < list.length; i++) { const d = km(list[i - 1], list[i]); if (d !== null) s += d; }
+    return s;
+  }
+  function segCost(seg, prev, next) {
+    let s = 0;
+    if (prev) { const d = km(prev, seg[0]); if (d !== null) s += d; }
+    for (let i = 1; i < seg.length; i++) s += km(seg[i - 1], seg[i]) || 0;
+    if (next) { const d = km(seg[seg.length - 1], next); if (d !== null) s += d; }
+    return s;
+  }
+  function bestPerm(seg, prev, next) {
+    if (seg.length < 2) return seg.slice();
+    let best = seg.slice(), bestC = segCost(seg, prev, next);
+    if (seg.length <= 7) {            // 7 站以內：全部排列都試一次（最多 5040 種）
+      const a = seg.slice(), c = new Array(a.length).fill(0);
+      let i = 0;
+      while (i < a.length) {
+        if (c[i] < i) {
+          const k = i % 2 ? c[i] : 0, tmp = a[k]; a[k] = a[i]; a[i] = tmp;
+          const cost = segCost(a, prev, next);
+          if (cost < bestC - 1e-9) { bestC = cost; best = a.slice(); }
+          c[i]++; i = 0;
+        } else { c[i] = 0; i++; }
+      }
+      return best;
+    }
+    // 站很多：最近的先去，再用 2-opt 修正交叉的路線
+    const left = seg.slice(), route = [];
+    let cur = prev || left.shift();
+    if (!prev) route.push(cur);
+    while (left.length) {
+      let bi = 0, bd = Infinity;
+      left.forEach(function (p, i) { const d = km(cur, p); if (d !== null && d < bd) { bd = d; bi = i; } });
+      cur = left.splice(bi, 1)[0]; route.push(cur);
+    }
+    let improved = true, guard = 0;
+    while (improved && guard++ < 50) {
+      improved = false;
+      for (let i = 0; i < route.length - 1; i++) for (let j = i + 1; j < route.length; j++) {
+        const t = route.slice(0, i).concat(route.slice(i, j + 1).reverse(), route.slice(j + 1));
+        if (segCost(t, prev, next) < segCost(route, prev, next) - 1e-9) { route.splice(0, route.length); Array.prototype.push.apply(route, t); improved = true; }
+      }
+    }
+    return segCost(route, prev, next) < bestC ? route : best;
+  }
+  /**
+   * 不動的站：第一站（出發點）、固定時間的站、沒有座標的站、最後一站是住宿的。
+   * 其他站在「不動的站」之間重新排列，讓直線距離總和最短。
+   */
+  function optimizeOrder(items) {
+    const n = items.length;
+    const anchor = items.map(function (p, i) { return i === 0 || bool(p.fixed) || !hasGeo(p) || (i === n - 1 && p.type === '住宿'); });
+    const out = items.slice();
+    let i = 0;
+    while (i < n) {
+      if (anchor[i]) { i++; continue; }
+      let j = i;
+      while (j < n && !anchor[j]) j++;
+      const best = bestPerm(items.slice(i, j), out[i - 1] && hasGeo(out[i - 1]) ? out[i - 1] : null, j < n && hasGeo(items[j]) ? items[j] : null);
+      best.forEach(function (p, k) { out[i + k] = p; });
+      i = j;
+    }
+    return {
+      items: out, before: pathKm(items), after: pathKm(out),
+      changed: out.some(function (p, k) { return p !== items[k]; }),
+      anchored: items.filter(function (p, i) { return anchor[i]; }), movable: anchor.filter(function (a) { return !a; }).length
+    };
+  }
+
+  const api = { optimizeOrder, pathKm, hasGeo, MODES, STAY_DEFAULT, TRAVEL_DEFAULT, hm, fmtHM, durText, sortDay, computeDay, km, estimateTravel, weatherText, rulerSteps, toCsv, routePlaces, clockIn, CURRENCIES, TIMEZONES, EXPENSE_CATS, PLAN_TYPES, WEEK, todayIn, parseDate, daysBetween, tripDays, md, money, num, bool, normalize, balances, settle };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.TH = api;
 })(this);

@@ -183,3 +183,8 @@ body.is-dragging .fab{opacity:0;pointer-events:none}
 .maplegend span b{width:20px;height:20px;border-radius:50%;background:var(--accent);color:#fff;font-size:12px;display:inline-flex;align-items:center;justify-content:center}
 .maplegend span.nogeo{color:var(--muted)}.maplegend span.nogeo b{background:#bbb}
 .maplegend i{font-style:normal;color:var(--muted)}
+
+.optcmp{margin:10px 0}
+.optlist{margin:6px 0 0;padding-left:22px;font-size:15px}
+.optlist li{margin:3px 0}.optlist li.anch{color:var(--muted)}
+.dayhead .btns .btn{flex:1 1 40%}

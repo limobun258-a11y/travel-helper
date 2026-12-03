@@ -422,6 +422,7 @@
       case 'daystart': dayStartForm(el.dataset.date); break;
       case 'aitravel': aiTravel(el.dataset.date); break;
       case 'maptoggle': store.set('th_mapopen', !store.get('th_mapopen', false)); paintMap(); break;
+      case 'optimize': optimizeDay(el.dataset.date); break;
       case 'daymap': {
         store.set('th_mapopen', true); paintMap();
         const mb = document.getElementById('map');
@@ -639,7 +640,8 @@
         return '<div class="chip" style="margin-top:8px;display:inline-block" data-a="flight" data-id="' + esc(f.id) + '">✈️ ' + esc(f.flightNo || '') + ' ' + esc(f.from || '') + ' ' + esc((f.depTime || '').slice(11, 16)) + ' → ' + esc(f.to || '') + ' ' + esc((f.arrTime || '').slice(11, 16)) + '</div>';
       }).join(' ') +
       '<div class="btns">' + (items.length >= 2 ? '<button class="btn small primary" data-a="aitravel" data-date="' + date + '">⏱️ 算交通時間</button>' : '') +
-      (items.length >= 2 ? '<button class="btn small" data-a="daymap">🗺️ 當天路線</button>' : '') + '</div></div>';
+      (items.length >= 2 ? '<button class="btn small" data-a="daymap">🗺️ 當天路線</button>' : '') +
+      (items.length >= 3 ? '<button class="btn small" data-a="optimize" data-date="' + date + '">🧭 自動排順</button>' : '') + '</div></div>';
     if (!items.length) {
       return h + '<div class="card"><div class="empty">這天還沒排。<br>按右下角 ＋ 自己加，或讓 AI 幫你排。</div><button class="btn block primary" data-a="aiplan">✨ AI 排行程</button></div>';
     }
@@ -821,6 +823,44 @@
       const nFail = (j.minutes || []).filter(function (x) { return x == null; }).length;
       toast(nAi && nMaps ? nMaps + ' 段用 Google 地圖算、' + nAi + ' 段由 AI 估' : nAi ? '這次由 AI 估算' + (j.note ? '：' + j.note : '') : '交通時間算好了，時刻已更新' + (nFail ? '（' + nFail + ' 段算不出來，用預設值）' : ''));
     } catch (e) { closeForm(); toast(e.message); }
+  }
+
+
+  /* 自動排順：找繞最少路的順序，先預覽再套用 */
+  function optimizeDay(date) {
+    const items = dayItems(date);
+    const geo = items.filter(T.hasGeo).length;
+    if (geo < 3) { toast('至少要 3 站查過地址（有座標）才能排順'); return; }
+    const r = T.optimizeOrder(items);
+    if (!r.movable) { toast('這天的站都是固定的（出發點、固定時間或沒有座標），沒有可以調整的'); return; }
+    if (!r.changed || r.before - r.after < 0.3) { toast('👍 目前已經是最順的順序了'); return; }
+    const list = function (arr) {
+      return '<ol class="optlist">' + arr.map(function (p) {
+        const moved = r.anchored.indexOf(p) >= 0 ? '' : '';
+        return '<li class="' + (r.anchored.indexOf(p) >= 0 ? 'anch' : '') + '">' + esc(p.title) + (r.anchored.indexOf(p) >= 0 ? ' <small>' + (T.bool(p.fixed) ? '📌' : !T.hasGeo(p) ? '（沒座標）' : '（出發點）') + '</small>' : '') + moved + '</li>';
+      }).join('') + '</ol>';
+    };
+    $sheet.innerHTML = '<div class="panel" role="dialog" aria-modal="true"><h3>🧭 排出比較順的順序</h3>' +
+      '<div class="banner" style="background:var(--mint-soft);border-color:var(--mint)">直線距離 約 ' + r.before.toFixed(1) + ' 公里 → <b>約 ' + r.after.toFixed(1) + ' 公里</b>，少繞 ' + (r.before - r.after).toFixed(1) + ' 公里</div>' +
+      '<div class="two optcmp"><div><b>原本</b>' + list(items) + '</div><div><b>建議</b>' + list(r.items) + '</div></div>' +
+      '<div class="muted" style="font-size:13px">第 1 站（出發點）、📌 固定時間的站、沒有座標的站不會移動。距離是用直線估的，實際路況以「算交通時間」為準。</div>' +
+      '<label class="cbline" style="margin-top:10px"><input type="checkbox" id="optrecalc" checked> 套用後重新算交通時間</label>' +
+      '<div class="btns"><button class="btn" data-a="cancel">不要</button><button class="btn primary" data-a="ok">套用這個順序</button></div></div>';
+    $sheet.hidden = false; $sheet.oninput = null; $sheet.onchange = null;
+    $sheet.onclick = function (ev) {
+      if (ev.target === $sheet) return closeForm();
+      const a = ev.target.closest('[data-a]'); if (!a) return;
+      if (a.dataset.a === 'cancel') return closeForm();
+      if (a.dataset.a === 'ok') {
+        const recalc = document.getElementById('optrecalc').checked;
+        closeForm();
+        const prevOf = {};
+        items.forEach(function (x, k) { prevOf[x.id] = k ? items[k - 1].id : null; });
+        commitDay(date, r.items.map(function (x, k) { return k && prevOf[x.id] !== r.items[k - 1].id ? Object.assign({}, x, { travel: '' }) : x; }));
+        if (recalc) setTimeout(function () { aiTravel(date); }, 200);
+        else toast('順序改好了，交通時間先粗估');
+      }
+    };
   }
 
   /* 拖拉排序：按住右邊的 ⠿ 上下拖 */
