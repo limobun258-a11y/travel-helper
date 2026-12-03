@@ -703,24 +703,31 @@
       },
       onAction: async function (act, v, set, btn) {
         const hint = document.getElementById('h_lookup');
-        const fill = function (pl) {
-          if (pl.address) set('address', pl.address);
-          if (pl.phone) set('phone', pl.phone);
-          set('lat', pl.lat); set('lon', pl.lon);
-          if (hint) hint.innerHTML = '✅ ' + esc(pl.name) + (pl.phone ? '' : '（查不到電話）') + (pl.lat ? '' : '（沒有座標，地圖上不會出現）') +
+        const info = function (pl) {
+          return '✅ 已選：' + esc(pl.name) + (pl.phone ? '' : '（查不到電話）') + (pl.lat ? '' : '（沒有座標，地圖上不會出現）') +
             (pl.hours ? '<details><summary>營業時間</summary>' + esc(pl.hours).replace(/；/g, '<br>') + '</details>' : '');
         };
-        if (act.indexOf('pick_') === 0) { const pl = (S.found || [])[+act.slice(5)]; if (pl) fill(pl); return; }
+        const paint = function (sel) {
+          if (!hint) return;
+          const list = S.found || [];
+          hint.innerHTML = '<div class="pickinfo">' + info(list[sel]) + '</div>' + (list.length > 1 ? '<div class="muted" style="margin-top:6px">不是這個？點下面其他的：</div>' + list.map(function (pl, i) {
+            return '<button type="button" class="pickbtn' + (i === sel ? ' on' : '') + '" data-act="pick_' + i + '"><b>' + (i === sel ? '✔ ' : '') + esc(pl.name) + '</b><small>' + esc(pl.address) + '</small></button>';
+          }).join('') : '');
+        };
+        const fill = function (i) {
+          const pl = (S.found || [])[i]; if (!pl) return;
+          set('address', pl.address || ''); set('phone', pl.phone || '');
+          set('lat', pl.lat); set('lon', pl.lon);
+          paint(i);
+        };
+        if (act.indexOf('pick_') === 0) { fill(+act.slice(5)); return; }
         if (act !== 'lookup') return;
         if (!v.title) { toast('先填地點名稱'); return; }
         btn.disabled = true; btn.textContent = '查詢中…';
         try {
           const j = await api({ action: 'findPlace', tripId: S.tripId, code: S.ts.code, q: v.title, hint: v.address });
           S.found = j.places || [];
-          if (S.found.length === 1) fill(S.found[0]);
-          else if (hint) hint.innerHTML = '找到 ' + S.found.length + ' 個，點你要的那一個：' + S.found.map(function (pl, i) {
-            return '<button type="button" class="pickbtn" data-act="pick_' + i + '"><b>' + esc(pl.name) + '</b><small>' + esc(pl.address) + '</small></button>';
-          }).join('');
+          if (S.found.length) fill(0);     // 先幫你選第一個（通常就是最符合的），不對再換
           if (j.source === 'ai' && hint) hint.insertAdjacentHTML('beforeend', '<div class="muted" style="font-size:12px">（這次是用 AI 查的，請確認一下）</div>');
         } catch (e) { toast(e.message); }
         btn.disabled = false; btn.textContent = '🔍 查地址、電話';

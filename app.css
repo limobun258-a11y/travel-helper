@@ -188,3 +188,5 @@ body.is-dragging .fab{opacity:0;pointer-events:none}
 .optlist{margin:6px 0 0;padding-left:22px;font-size:15px}
 .optlist li{margin:3px 0}.optlist li.anch{color:var(--muted)}
 .dayhead .btns .btn{flex:1 1 40%}
+.pickbtn.on{border-color:var(--accent);background:var(--accent-soft)}
+.pickinfo{color:var(--ink);font-weight:700}
