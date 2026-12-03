@@ -10,6 +10,8 @@
  * AI 功能（第 3 階段，可不設）：
  * 專案設定（齒輪）→ 指令碼屬性 → 新增 GEMINI_API_KEY，值貼上 Google AI Studio 的金鑰
  * （想固定模型可再加 GEMINI_MODEL，例如 gemini-3.5-flash；不加就自動挑最新的 Flash）
+ * Google 地圖（查地點、算交通時間，可不設）：再新增 GOOGLE_MAPS_KEY
+ * （Google Cloud 要啟用 Places API (New) 和 Routes API）
  *
  * 權限設計：
  * - 主密碼：只有你知道，用來建立旅程、查看所有邀請碼、重設邀請碼、刪除旅程
@@ -17,7 +19,7 @@
  */
 
 const ADMIN_PASSWORD = 'CHANGE_ME';   // ← 改成你的主密碼（至少 6 碼）
-const VERSION = 4;                     // 倉庫版本，網頁用來判斷要不要提醒更新
+const VERSION = 5;                     // 倉庫版本，網頁用來判斷要不要提醒更新
 
 const TABLES = {
   trips:     { name: '旅程', cols: ['id', 'name', 'dest', 'start', 'end', 'tz', 'currency', 'members', 'code', 'note', 'createdAt', 'updatedAt', 'budget', 'catBudgets', 'city', 'lat', 'lon', 'dayStarts'] },
@@ -79,7 +81,9 @@ function handle_(req) {
     if (req.action === 'aiReceipt') return aiReceipt_(req);
     if (req.action === 'aiPlace') return aiPlace_(req);
     if (req.action === 'aiTravel') return aiTravel_(req);
-    if (req.action === 'aiStatus') return { ok: true, ai: !!aiKey_() };
+    if (req.action === 'findPlace') return findPlace_(req);
+    if (req.action === 'routeDay') return routeDay_(req);
+    if (req.action === 'aiStatus') return { ok: true, ai: !!aiKey_(), maps: !!mapsKey_() };
   } catch (err) {
     return { ok: false, error: err.message || String(err), code: err.code || '' };
   }
@@ -517,4 +521,103 @@ function aiTravel_(req) {
   const m = (r.data.minutes || []).map(function (x) { return Math.max(1, Math.min(720, Math.round(Number(x) || 0))); });
   if (m.length !== legs.length) fail_('AI 回的段數對不起來，再試一次');
   return { ok: true, minutes: m, note: String(r.data.note || '').slice(0, 200), model: r.model };
+}
+
+
+/* ---------- Google 地圖（Places API (New)、Routes API） ---------- */
+
+function mapsKey_() {
+  return PropertiesService.getScriptProperties().getProperty('GOOGLE_MAPS_KEY') || '';
+}
+function mapsError_(code, body, what) {
+  const msg = (body && body.error && body.error.message) || '';
+  if (code === 403) fail_('Google 地圖金鑰不能用來' + what + '（請確認 Google Cloud 已啟用對應的 API，且金鑰限制有勾選它）');
+  fail_('Google 地圖暫時無法使用（' + code + '）' + (msg ? '：' + msg : ''));
+}
+
+/** 查地點：有 Google 地圖金鑰就用 Places Text Search（快、準），沒有或查不到就退回 AI */
+function findPlace_(req) {
+  const trip = checkTrip_(req);
+  const q = String(req.q || '').trim().slice(0, 100);
+  if (!q) fail_('請先填地點名稱');
+  const key = mapsKey_();
+  if (!key) { const r = aiPlace_(req); return { ok: true, source: 'ai', places: [r.place] }; }
+  aiQuota_(trip.id);
+  const body = { textQuery: q + (trip.lat ? '' : ' ' + (trip.dest || '')), languageCode: 'zh-TW', pageSize: 5 };
+  if (trip.lat && trip.lon) body.locationBias = { circle: { center: { latitude: Number(trip.lat), longitude: Number(trip.lon) }, radius: 50000 } };
+  const res = UrlFetchApp.fetch('https://places.googleapis.com/v1/places:searchText', {
+    method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+    headers: {
+      'X-Goog-Api-Key': key,
+      'X-Goog-FieldMask': 'places.displayName,places.formattedAddress,places.nationalPhoneNumber,places.internationalPhoneNumber,places.location,places.regularOpeningHours.weekdayDescriptions'
+    },
+    payload: JSON.stringify(body)
+  });
+  const code = res.getResponseCode(), data = JSON.parse(res.getContentText() || '{}');
+  if (code !== 200) mapsError_(code, data, '查地點');
+  const list = (data.places || []).map(function (pl) {
+    const loc = pl.location || {};
+    const hours = ((pl.regularOpeningHours || {}).weekdayDescriptions || []);
+    return {
+      name: String((pl.displayName || {}).text || '').slice(0, 80),
+      address: String(pl.formattedAddress || '').slice(0, 160),
+      phone: String(pl.internationalPhoneNumber || pl.nationalPhoneNumber || '').slice(0, 30),
+      lat: loc.latitude != null ? Number(loc.latitude).toFixed(5) : '', lon: loc.longitude != null ? Number(loc.longitude).toFixed(5) : '',
+      hours: hours.join('；').slice(0, 300)
+    };
+  }).filter(function (x) { return x.name; });
+  if (!list.length) {
+    if (aiKey_()) { const r = aiPlace_(req); return { ok: true, source: 'ai', places: [r.place] }; }
+    fail_('Google 地圖找不到「' + q + '」，換個寫法或加上城市名再試');
+  }
+  return { ok: true, source: 'maps', places: list };
+}
+
+/** 算一天每一段的交通時間：Routes API 平行算，算不出來的段落再請 AI 估 */
+function routeDay_(req) {
+  const trip = checkTrip_(req);
+  const legs = (req.legs || []).slice(0, 20);
+  if (!legs.length) fail_('這天至少要有兩個地點才需要算交通時間');
+  const key = mapsKey_();
+  if (!key) { const r = aiTravel_(req); return { ok: true, minutes: r.minutes, sources: r.minutes.map(function () { return 'ai'; }), note: r.note }; }
+  aiQuota_(trip.id);
+  const MODE = { 開車: 'DRIVE', 大眾運輸: 'TRANSIT', 走路: 'WALK' };
+  const wp = function (s) {
+    if (Number(s.lat) && Number(s.lon)) return { location: { latLng: { latitude: Number(s.lat), longitude: Number(s.lon) } } };
+    return { address: String(s.address || s.name || '') + (s.address ? '' : ' ' + (trip.dest || '')) };
+  };
+  const now = Date.now();
+  const reqs = legs.map(function (l) {
+    const mode = MODE[l.mode] || 'TRANSIT';
+    const body = { origin: wp(l.from || {}), destination: wp(l.to || {}), travelMode: mode, languageCode: 'zh-TW' };
+    const dep = l.departure ? Date.parse(l.departure) : NaN;
+    if (mode === 'DRIVE') body.routingPreference = (dep > now + 60000) ? 'TRAFFIC_AWARE' : 'TRAFFIC_UNAWARE';
+    if (dep > now + 60000 && mode !== 'WALK') body.departureTime = new Date(dep).toISOString();
+    return {
+      url: 'https://routes.googleapis.com/directions/v2:computeRoutes', method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+      headers: { 'X-Goog-Api-Key': key, 'X-Goog-FieldMask': 'routes.duration' }, payload: JSON.stringify(body)
+    };
+  });
+  const out = [], sources = [];
+  let denied = null;
+  UrlFetchApp.fetchAll(reqs).forEach(function (res, i) {
+    const code = res.getResponseCode(), data = JSON.parse(res.getContentText() || '{}');
+    if (code === 403) denied = data;
+    const d = code === 200 && data.routes && data.routes[0] && data.routes[0].duration;
+    const sec = d ? parseInt(String(d), 10) : NaN;
+    out[i] = isFinite(sec) ? Math.max(1, Math.round(sec / 60)) : null;
+    sources[i] = out[i] == null ? '' : 'maps';
+  });
+  if (denied && out.every(function (x) { return x == null; })) mapsError_(403, denied, '算交通時間');
+  // 算不出來的（例如當地沒有大眾運輸資料）請 AI 補
+  const missing = out.map(function (x, i) { return x == null ? i : -1; }).filter(function (i) { return i >= 0; });
+  let note = '';
+  if (missing.length && aiKey_()) {
+    try {
+      const r = aiTravel_({ tripId: req.tripId, code: req.code, legs: missing.map(function (i) { return legs[i]; }) });
+      missing.forEach(function (i, k) { out[i] = r.minutes[k]; sources[i] = 'ai'; });
+      note = r.note;
+    } catch (e) { /* 留空，網頁會用預設值 */ }
+  }
+  return { ok: true, minutes: out, sources: sources, note: note };
 }

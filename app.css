@@ -165,3 +165,7 @@ a.btn{text-decoration:none;color:var(--ink)}
 .scard .edit{flex:none;font-size:14px;opacity:.55;padding:2px 0 8px 8px;cursor:pointer}
 body.is-dragging .fab{opacity:0;pointer-events:none}
 .scard .addr,.scard .snote,.scard .donebox{margin-left:22px}
+
+.pickbtn{display:block;width:100%;text-align:left;margin:6px 0 0;padding:8px 10px;border:2px solid var(--line);border-radius:10px;background:#fff;cursor:pointer}
+.pickbtn b{display:block;font-size:15px}.pickbtn small{color:var(--muted);font-size:12px}
+.hint details{margin-top:4px}

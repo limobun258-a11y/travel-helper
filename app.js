@@ -55,7 +55,7 @@
     catch (err) { const e = new Error('連不上資料倉庫，可能沒網路'); e.offline = true; throw e; }
     const j = await res.json();
     if (!j.ok) { const e = new Error(j.error || '發生錯誤'); e.code = j.code || ''; throw e; }
-    S.needUpdate = !(j.version >= 4);
+    S.needUpdate = !(j.version >= 5);
     return j;
   }
 
@@ -361,7 +361,7 @@
     const d = S.ts.data, t = d.trip || {};
     let body = '';
     if (S.authError) body += '<div class="banner"><b>沒辦法同步：</b>' + esc(S.authError) + '<br>請跟主揪要新的邀請碼，再按「重新輸入邀請碼」。<div class="btns"><button class="btn small" data-a="recode">重新輸入邀請碼</button></div></div>';
-    if (S.needUpdate) body += '<div class="banner"><b>資料倉庫要更新一下</b><br>新功能（行程的地址電話、停留與交通時間、拖拉排序、AI 查地址）要更新 Apps Script 才存得進去。主揪請照「安裝小幫手」最上面的「更新」步驟做一次。</div>';
+    if (S.needUpdate) body += '<div class="banner"><b>資料倉庫要更新一下</b><br>新功能（用 Google 地圖查地址、算交通時間）要更新 Apps Script 才能用。主揪請照「安裝小幫手」最上面的「更新」步驟做一次。</div>';
     body += ({ review: viewReview, overview: viewOverview, plans: viewPlans, expenses: viewExpenses, split: viewSplit, checklist: viewChecklist })[S.tab](d, t);
     const fab = { plans: '＋', expenses: '＋', checklist: '＋' }[S.tab];
     $app.innerHTML =
@@ -632,7 +632,7 @@
       flights.map(function (f) {
         return '<div class="chip" style="margin-top:8px;display:inline-block" data-a="flight" data-id="' + esc(f.id) + '">✈️ ' + esc(f.flightNo || '') + ' ' + esc(f.from || '') + ' ' + esc((f.depTime || '').slice(11, 16)) + ' → ' + esc(f.to || '') + ' ' + esc((f.arrTime || '').slice(11, 16)) + '</div>';
       }).join(' ') +
-      '<div class="btns">' + (items.length >= 2 ? '<button class="btn small primary" data-a="aitravel" data-date="' + date + '">✨ AI 估交通時間</button>' : '') +
+      '<div class="btns">' + (items.length >= 2 ? '<button class="btn small primary" data-a="aitravel" data-date="' + date + '">⏱️ 算交通時間</button>' : '') +
       (places.length >= 2 ? '<a class="btn small" target="_blank" rel="noopener" href="' + routeUrl(places) + '">🗺️ 當天路線</a>' : '') + '</div></div>';
     if (!items.length) {
       return h + '<div class="card"><div class="empty">這天還沒排。<br>按右下角 ＋ 自己加，或讓 AI 幫你排。</div><button class="btn block primary" data-a="aiplan">✨ AI 排行程</button></div>';
@@ -677,7 +677,7 @@
       title: isNew ? '新增地點' : '編輯地點', focus: isNew,
       fields: [
         { key: 'title', label: '地點名稱', value: p.title, placeholder: '例如 龍洞灣海洋公園' },
-        { key: 'lookup', type: 'button', label: '🔍 AI 查地址、電話', hint: '會用 Google 搜尋幫你填好地址、電話和地圖座標，記得確認一下。' },
+        { key: 'lookup', type: 'button', label: '🔍 查地址、電話', hint: '從 Google 地圖幫你填好地址、電話和地圖座標。' },
         { key: 'address', label: '地址', value: p.address, placeholder: '可以手動填' },
         { key: 'phone', label: '電話', type: 'tel', value: p.phone, placeholder: '例如 02-2490-9445' },
         { key: 'lat', type: 'hidden', value: p.lat }, { key: 'lon', type: 'hidden', value: p.lon },
@@ -694,19 +694,28 @@
         root.querySelector('[data-k="time"]').style.display = v.fixed ? '' : 'none';
       },
       onAction: async function (act, v, set, btn) {
-        if (act !== 'lookup') return;
-        if (!v.title) { toast('先填地點名稱'); return; }
         const hint = document.getElementById('h_lookup');
-        btn.disabled = true; btn.textContent = '查詢中…（約 5～15 秒）';
-        try {
-          const j = await api({ action: 'aiPlace', tripId: S.tripId, code: S.ts.code, q: v.title, hint: v.address });
-          const pl = j.place;
+        const fill = function (pl) {
           if (pl.address) set('address', pl.address);
           if (pl.phone) set('phone', pl.phone);
           set('lat', pl.lat); set('lon', pl.lon);
-          if (hint) hint.textContent = '找到：' + pl.name + (pl.hours ? '・' + pl.hours : '') + (pl.phone ? '' : '（查不到電話）') + (pl.lat ? '' : '（沒有座標，地圖上不會出現）');
+          if (hint) hint.innerHTML = '✅ ' + esc(pl.name) + (pl.phone ? '' : '（查不到電話）') + (pl.lat ? '' : '（沒有座標，地圖上不會出現）') +
+            (pl.hours ? '<details><summary>營業時間</summary>' + esc(pl.hours).replace(/；/g, '<br>') + '</details>' : '');
+        };
+        if (act.indexOf('pick_') === 0) { const pl = (S.found || [])[+act.slice(5)]; if (pl) fill(pl); return; }
+        if (act !== 'lookup') return;
+        if (!v.title) { toast('先填地點名稱'); return; }
+        btn.disabled = true; btn.textContent = '查詢中…';
+        try {
+          const j = await api({ action: 'findPlace', tripId: S.tripId, code: S.ts.code, q: v.title, hint: v.address });
+          S.found = j.places || [];
+          if (S.found.length === 1) fill(S.found[0]);
+          else if (hint) hint.innerHTML = '找到 ' + S.found.length + ' 個，點你要的那一個：' + S.found.map(function (pl, i) {
+            return '<button type="button" class="pickbtn" data-act="pick_' + i + '"><b>' + esc(pl.name) + '</b><small>' + esc(pl.address) + '</small></button>';
+          }).join('');
+          if (j.source === 'ai' && hint) hint.insertAdjacentHTML('beforeend', '<div class="muted" style="font-size:12px">（這次是用 AI 查的，請確認一下）</div>');
         } catch (e) { toast(e.message); }
-        btn.disabled = false; btn.textContent = '🔍 AI 查地址、電話';
+        btn.disabled = false; btn.textContent = '🔍 查地址、電話';
       },
       onSave: function (v) {
         if (!v.title) { toast('請填地點名稱'); return false; }
@@ -773,19 +782,38 @@
     });
   }
 
+  /** 某時區某天某時刻 → 含時差的時間字串（給 Google 地圖算塞車用） */
+  function zonedIso(date, hhmm, tz) {
+    try {
+      const part = new Intl.DateTimeFormat('en-US', { timeZone: tz, timeZoneName: 'longOffset' }).formatToParts(new Date(date + 'T12:00:00Z'))
+        .find(function (x) { return x.type === 'timeZoneName'; });
+      const off = part && /GMT([+-]\d{2}:\d{2})/.exec(part.value);
+      return date + 'T' + hhmm + ':00' + (off ? off[1] : '+00:00');
+    } catch (e) { return ''; }
+  }
   async function aiTravel(date) {
-    const items = dayItems(date);
+    const items = dayItems(date), t = S.ts.data.trip;
     if (items.length < 2) { toast('這天至少要兩個地點'); return; }
+    const comp = T.computeDay(items, dayStart(date, items));
     const legs = items.slice(1).map(function (p, i) {
       const a = items[i], k = T.km(a, p);
-      return { from: { name: a.title, address: a.address || a.place }, to: { name: p.title, address: p.address || p.place }, mode: p.mode || modeDefault(), km: k ? k.toFixed(1) : '' };
+      return {
+        from: { name: a.title, address: a.address || a.place, lat: a.lat, lon: a.lon },
+        to: { name: p.title, address: p.address || p.place, lat: p.lat, lon: p.lon },
+        mode: p.mode || modeDefault(), km: k ? k.toFixed(1) : '', departure: zonedIso(date, comp[i + 1].depart, t.tz || 'Asia/Taipei')
+      };
     });
-    showBusy('AI 正在估算交通時間…');
+    showBusy('正在算交通時間…');
     try {
-      const j = await api({ action: 'aiTravel', tripId: S.tripId, code: S.ts.code, legs: legs });
+      const j = await api({ action: 'routeDay', tripId: S.tripId, code: S.ts.code, legs: legs });
       closeForm();
-      commitDay(date, items.map(function (p, i) { return i === 0 ? p : Object.assign({}, p, { travel: j.minutes[i - 1], mode: p.mode || modeDefault(), _keepTravel: true }); }));
-      toast(j.note || '交通時間估好了，時刻已更新');
+      commitDay(date, items.map(function (p, i) {
+        const m = i ? j.minutes[i - 1] : null;
+        return (i === 0 || m == null) ? p : Object.assign({}, p, { travel: m, mode: p.mode || modeDefault(), _keepTravel: true });
+      }));
+      const src = j.sources || [], nMaps = src.filter(function (x) { return x === 'maps'; }).length, nAi = src.filter(function (x) { return x === 'ai'; }).length;
+      const nFail = (j.minutes || []).filter(function (x) { return x == null; }).length;
+      toast(nAi && nMaps ? nMaps + ' 段用 Google 地圖算、' + nAi + ' 段由 AI 估' : nAi ? '這次由 AI 估算' + (j.note ? '：' + j.note : '') : '交通時間算好了，時刻已更新' + (nFail ? '（' + nFail + ' 段算不出來，用預設值）' : ''));
     } catch (e) { closeForm(); toast(e.message); }
   }
 
@@ -838,7 +866,7 @@
           before.forEach(function (x, k) { prevOf[x.id] = k ? before[k - 1].id : null; });
           const fixed = arr.map(function (x, k) { return k && prevOf[x.id] !== arr[k - 1].id ? Object.assign({}, x, { travel: '' }) : x; });
           commitDay(date, fixed);
-          toast('順序改好了，交通時間已重新估算；想更準可以按「AI 估交通時間」');
+          toast('順序改好了，交通時間先粗估；想更準可以按「⏱️ 算交通時間」');
         }
       };
       grip.addEventListener('pointermove', move); grip.addEventListener('pointerup', end); grip.addEventListener('pointercancel', end);
