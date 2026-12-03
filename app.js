@@ -422,6 +422,12 @@
       case 'daystart': dayStartForm(el.dataset.date); break;
       case 'aitravel': aiTravel(el.dataset.date); break;
       case 'maptoggle': store.set('th_mapopen', !store.get('th_mapopen', false)); paintMap(); break;
+      case 'daymap': {
+        store.set('th_mapopen', true); paintMap();
+        const mb = document.getElementById('map');
+        if (mb) window.scrollTo({ top: mb.getBoundingClientRect().top + window.scrollY - 130, behavior: 'smooth' });
+        break;
+      }
       case 'receipt': pickReceipt(); break;
     }
   }
@@ -633,7 +639,7 @@
         return '<div class="chip" style="margin-top:8px;display:inline-block" data-a="flight" data-id="' + esc(f.id) + '">✈️ ' + esc(f.flightNo || '') + ' ' + esc(f.from || '') + ' ' + esc((f.depTime || '').slice(11, 16)) + ' → ' + esc(f.to || '') + ' ' + esc((f.arrTime || '').slice(11, 16)) + '</div>';
       }).join(' ') +
       '<div class="btns">' + (items.length >= 2 ? '<button class="btn small primary" data-a="aitravel" data-date="' + date + '">⏱️ 算交通時間</button>' : '') +
-      (places.length >= 2 ? '<a class="btn small" target="_blank" rel="noopener" href="' + routeUrl(places) + '">🗺️ 當天路線</a>' : '') + '</div></div>';
+      (items.length >= 2 ? '<button class="btn small" data-a="daymap">🗺️ 當天路線</button>' : '') + '</div></div>';
     if (!items.length) {
       return h + '<div class="card"><div class="empty">這天還沒排。<br>按右下角 ＋ 自己加，或讓 AI 幫你排。</div><button class="btn block primary" data-a="aiplan">✨ AI 排行程</button></div>';
     }
@@ -897,12 +903,21 @@
       return { color: DAY_COLORS[Math.max(0, days.indexOf(date)) % DAY_COLORS.length], pts: items.map(function (p, i) { return { p: p, n: i + 1 }; }).filter(function (x) { return Number(x.p.lat) && Number(x.p.lon); }) };
     });
     const total = groups.reduce(function (s, g) { return s + g.pts.length; }, 0);
+    const single = S.day !== 'all';
+    const dayList = single ? dayItems(S.day) : [];
+    const missing = dayList.map(function (p, i) { return Number(p.lat) && Number(p.lon) ? 0 : i + 1; }).filter(Boolean);
     if (S.map) { try { S.map.remove(); } catch (e) { } S.map = null; }
     if (!total) { box.className = 'mapwrap'; box.innerHTML = ''; return; }   // 沒有座標就不顯示
     const open = store.get('th_mapopen', false);
+    const gplaces = single ? T.routePlaces(dayList.map(function (p) { return Object.assign({}, p, { place: p.address || p.place || p.title }); })) : [];
     box.className = 'mapwrap';
     box.innerHTML = '<button class="maptoggle" data-a="maptoggle" aria-expanded="' + open + '">🗺️ 地圖（' + total + ' 個點）<span>' + (open ? '收起 ▴' : '展開 ▾') + '</span></button>' +
-      (open ? '<div id="mapcanvas" class="mapbox"><div class="muted" style="padding:12px">地圖載入中…</div></div>' : '');
+      (open ? '<div id="mapcanvas" class="mapbox' + (single ? ' tall' : '') + '"><div class="muted" style="padding:12px">地圖載入中…</div></div>' +
+        (single ? '<div class="mapfoot"><div class="maplegend">' + dayList.map(function (p, i) {
+          const has = Number(p.lat) && Number(p.lon);
+          return '<span class="' + (has ? '' : 'nogeo') + '"><b>' + (i + 1) + '</b>' + esc(p.title) + '</span>';
+        }).join('<i>→</i>') + '</div>' + (missing.length ? '<span>⚠️ 第 ' + missing.join('、') + ' 站還沒有座標，地圖上看不到，點開該站按「🔍 查地址、電話」就會補上。</span>' : '<span>數字是行程順序，箭頭是前進方向。線如果繞來繞去，可以拖拉 ⠿ 調整順序。</span>') +
+          (gplaces.length >= 2 ? '<a class="btn small" target="_blank" rel="noopener" href="' + routeUrl(gplaces) + '">用 Google 地圖導航 ↗</a>' : '') + '</div>' : '') : '');
     if (!open) return;
     loadLeaflet().then(function () {
       const b = document.getElementById('mapcanvas'); if (!b || !box.contains(b)) return;
@@ -912,14 +927,27 @@
       const all = [];
       groups.forEach(function (g) {
         const ll = g.pts.map(function (x) { return [Number(x.p.lat), Number(x.p.lon)]; });
-        if (ll.length > 1) window.L.polyline(ll, { color: g.color, weight: 3, opacity: 0.85, dashArray: '6 6' }).addTo(map);
+        if (ll.length > 1) {
+          window.L.polyline(ll, { color: g.color, weight: 4, opacity: 0.85, dashArray: '8 6' }).addTo(map);
+          // 每段中間放一個箭頭，看得出往哪走
+          for (let k = 1; k < ll.length; k++) {
+            const a = ll[k - 1], b = ll[k];
+            const ang = Math.atan2(b[0] - a[0], (b[1] - a[1]) * Math.cos(a[0] * Math.PI / 180)) * 180 / Math.PI;
+            window.L.marker([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], { interactive: false, icon: window.L.divIcon({ className: 'arrow-pin', html: '<i style="color:' + g.color + ';transform:rotate(' + (-ang) + 'deg)">➤</i>', iconSize: [20, 20], iconAnchor: [10, 10] }) }).addTo(map);
+          }
+        }
         g.pts.forEach(function (x) {
           const at = [Number(x.p.lat), Number(x.p.lon)]; all.push(at);
-          window.L.marker(at, { icon: window.L.divIcon({ className: 'pin', html: '<span style="background:' + g.color + '">' + x.n + '</span>', iconSize: [28, 28], iconAnchor: [14, 14] }) })
-            .addTo(map).bindPopup('<b>' + esc(x.p.title) + '</b>' + (x.p.address ? '<br>' + esc(x.p.address) : ''));
+          const m = window.L.marker(at, { zIndexOffset: (100 - x.n) * 1000, icon: window.L.divIcon({ className: 'pin', html: '<span style="background:' + g.color + '">' + x.n + '</span>', iconSize: [30, 30], iconAnchor: [15, 15] }) })
+            .addTo(map).bindPopup('<b>' + x.n + '. ' + esc(x.p.title) + '</b>' + (x.p.address ? '<br>' + esc(x.p.address) : ''));
         });
       });
-      if (all.length === 1) map.setView(all[0], 15); else map.fitBounds(all, { padding: [28, 28], maxZoom: 16 });
+      const fit = function () {
+        map.invalidateSize();
+        if (all.length === 1) map.setView(all[0], 15);
+        else map.fitBounds(all, { padding: [36, 36], maxZoom: 16 });
+      };
+      fit(); setTimeout(fit, 250);
     }).catch(function () { const b = document.getElementById('mapcanvas'); if (b) { b.className = 'mapbox empty'; b.textContent = '地圖載入失敗（可能沒網路）'; } });
   }
 

@@ -169,3 +169,17 @@ body.is-dragging .fab{opacity:0;pointer-events:none}
 .pickbtn{display:block;width:100%;text-align:left;margin:6px 0 0;padding:8px 10px;border:2px solid var(--line);border-radius:10px;background:#fff;cursor:pointer}
 .pickbtn b{display:block;font-size:15px}.pickbtn small{color:var(--muted);font-size:12px}
 .hint details{margin-top:4px}
+
+.mapbox.tall{height:340px}
+.pin span{width:30px;height:30px;font-size:14px}
+.arrow-pin i{display:block;font-style:normal;font-size:16px;line-height:20px;text-align:center;text-shadow:0 0 3px #fff,0 0 3px #fff}
+.leaflet-tooltip.pin-label{background:rgba(255,253,248,.92);border:1.5px solid var(--line);border-radius:8px;padding:1px 6px;font-size:12px;font-weight:700;color:var(--ink);box-shadow:none}
+.leaflet-tooltip.pin-label::before{display:none}
+.mapfoot{display:flex;flex-direction:column;gap:8px;margin:8px 2px 0;font-size:13px;color:var(--muted)}
+.mapfoot .btn{align-self:flex-start}
+
+.maplegend{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;color:var(--ink);font-size:14px}
+.maplegend span{display:inline-flex;align-items:center;gap:4px}
+.maplegend span b{width:20px;height:20px;border-radius:50%;background:var(--accent);color:#fff;font-size:12px;display:inline-flex;align-items:center;justify-content:center}
+.maplegend span.nogeo{color:var(--muted)}.maplegend span.nogeo b{background:#bbb}
+.maplegend i{font-style:normal;color:var(--muted)}
